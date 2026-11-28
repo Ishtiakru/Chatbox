@@ -51,7 +51,6 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Refresh
@@ -108,7 +107,6 @@ import com.example.saira.PhoneOutcome
 import com.example.saira.SairaAutomation
 import com.example.saira.SairaPhoneActions
 import com.example.saira.SairaPhoneCommandParser
-import com.example.saira.SairaVoiceMode
 import com.example.data.ai.AiFallbackProviderKind
 import com.example.data.ai.SairaAiClient
 import com.example.data.ai.SairaPrompts
@@ -326,8 +324,6 @@ fun SairaAiScreen(
     var phonePending by remember { mutableStateOf<ChatPhonePending?>(null) }
     var phoneHints by remember { mutableStateOf<Map<String, PhoneOutcome>>(emptyMap()) }
     var permissionContinuation by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var showVoiceMode by remember { mutableStateOf(false) }
-    val voiceModeRunning by SairaVoiceMode.running.collectAsState()
     val phonePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
         val next = permissionContinuation
         permissionContinuation = null
@@ -657,9 +653,6 @@ fun SairaAiScreen(
 
     askAiAgain = { q -> sendPrompt(q, skipPhone = true) }
 
-    if (showVoiceMode) {
-        SairaVoiceModeDialog(onDismiss = { showVoiceMode = false })
-    }
 
     Column(
         modifier = Modifier
@@ -712,16 +705,6 @@ fun SairaAiScreen(
                         onUpdateClick = onAppUpdateClick
                     )
                     if (selectedSubTab == "chat") {
-                        IconButton(
-                            onClick = { showVoiceMode = true },
-                            modifier = Modifier.testTag("saira_voice_mode_button")
-                        ) {
-                            Icon(
-                                Icons.Rounded.GraphicEq,
-                                contentDescription = "Saira voice mode",
-                                tint = if (voiceModeRunning) ChatboxUpdateGreen else ChatboxPrimary
-                            )
-                        }
                         IconButton(
                             onClick = { showHistoryDialog = true },
                             modifier = Modifier.testTag("saira_history_button")

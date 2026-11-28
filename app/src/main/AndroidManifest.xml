@@ -79,12 +79,6 @@
             android:exported="false"
             android:foregroundServiceType="microphone|camera" />
 
-        <!-- Saira voice mode: listens for the owner's "Saira, …" commands in the background. -->
-        <service
-            android:name=".saira.SairaVoiceService"
-            android:exported="false"
-            android:foregroundServiceType="microphone" />
-
         <receiver
             android:name=".agent.SelfUpdateReceiver"
             android:exported="false" />
