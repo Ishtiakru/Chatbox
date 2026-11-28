@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -208,7 +209,11 @@ fun ChatboxDmScreen(
     archivedThreadIds: Set<String> = emptySet(),
     deletedChatAt: Map<String, Long> = emptyMap(),
     onSetThreadArchived: (threadId: String, archived: Boolean) -> Unit = { _, _ -> },
-    onDeleteChat: (threadId: String) -> Unit = {}
+    onDeleteChat: (threadId: String) -> Unit = {},
+    shopFeed: List<com.example.data.model.ShopProduct> = emptyList(),
+    onOpenShopProduct: (com.example.data.model.ShopProduct) -> Unit = {},
+    onSellInShop: () -> Unit = {},
+    onOpenShop: () -> Unit = {}
 ) {
     val selectedThread = remember(threads, activeThreadId) {
         threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
@@ -347,7 +352,11 @@ fun ChatboxDmScreen(
                         onMarkThreadUnread = onMarkThreadUnread,
                         onToggleMute = onToggleMute,
                         onSetThreadArchived = onSetThreadArchived,
-                        onDeleteChat = onDeleteChat
+                        onDeleteChat = onDeleteChat,
+                        shopFeed = shopFeed,
+                        onOpenShopProduct = onOpenShopProduct,
+                        onSellInShop = onSellInShop,
+                        onOpenShop = onOpenShop
                     )
                     HorizontalDivider(modifier = Modifier.width(1.dp).fillMaxHeight(), color = DmHairlineBorder)
                     if (selectedThread != null) {
@@ -417,7 +426,11 @@ fun ChatboxDmScreen(
                         onMarkThreadUnread = onMarkThreadUnread,
                         onToggleMute = onToggleMute,
                         onSetThreadArchived = onSetThreadArchived,
-                        onDeleteChat = onDeleteChat
+                        onDeleteChat = onDeleteChat,
+                        shopFeed = shopFeed,
+                        onOpenShopProduct = onOpenShopProduct,
+                        onSellInShop = onSellInShop,
+                        onOpenShop = onOpenShop
                     )
                 } else {
                     ChatboxThreadPane(
@@ -708,7 +721,11 @@ private fun ChatboxInboxPane(
     onMarkThreadUnread: (threadId: String, unread: Boolean) -> Unit = { _, _ -> },
     onToggleMute: (threadId: String, muted: Boolean) -> Unit = { _, _ -> },
     onSetThreadArchived: (threadId: String, archived: Boolean) -> Unit = { _, _ -> },
-    onDeleteChat: (threadId: String) -> Unit = {}
+    onDeleteChat: (threadId: String) -> Unit = {},
+    shopFeed: List<com.example.data.model.ShopProduct> = emptyList(),
+    onOpenShopProduct: (com.example.data.model.ShopProduct) -> Unit = {},
+    onSellInShop: () -> Unit = {},
+    onOpenShop: () -> Unit = {}
 ) {
     val colors = LocalChatboxColors.current
     var actionThread by remember { mutableStateOf<ChatboxThread?>(null) }
@@ -804,6 +821,17 @@ private fun ChatboxInboxPane(
                 .testTag("chatbox_inbox_lazy_list"),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            // Facebook-stories-style strip of the latest Shop posts → tap opens that product.
+            if (shopFeed.isNotEmpty() && searchQuery.isBlank() && activeFilter != InboxFilter.ARCHIVED) {
+                item(key = "inbox_shop_stories") {
+                    ShopStoriesStrip(
+                        products = shopFeed,
+                        onOpen = onOpenShopProduct,
+                        onSell = onSellInShop,
+                        onSeeAll = onOpenShop
+                    )
+                }
+            }
             if (activeContacts.isNotEmpty() && searchQuery.isBlank()) {
                 item(key = "inbox_active_strip") {
                     Row(
@@ -1112,6 +1140,130 @@ private fun ChatboxInboxPane(
             onToggleMute = { onToggleMute(t.id, t.id !in mutedThreadIds) },
             onDelete = { onDeleteChat(t.id) }
         )
+    }
+}
+
+@Composable
+private fun ShopStoriesStrip(
+    products: List<com.example.data.model.ShopProduct>,
+    onOpen: (com.example.data.model.ShopProduct) -> Unit,
+    onSell: () -> Unit,
+    onSeeAll: () -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp).testTag("chatbox_shop_stories")) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)
+        ) {
+            Text("🛍️ শপের নতুন পোস্ট", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = DmInkDark, modifier = Modifier.weight(1f))
+            TextButton(onClick = onSeeAll) { Text("সব দেখুন ›", color = DmLavenderAccent, style = MaterialTheme.typography.labelLarge) }
+        }
+        androidx.compose.foundation.lazy.LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)
+        ) {
+            item(key = "sell") { ShopSellStoryCard(onSell) }
+            items(products, key = { it.id }) { p -> ShopStoryCard(p) { onOpen(p) } }
+        }
+    }
+}
+
+@Composable
+private fun ShopSellStoryCard(onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White,
+        border = androidx.compose.foundation.BorderStroke(1.dp, DmHairlineBorder),
+        modifier = Modifier.width(108.dp).height(176.dp).testTag("chatbox_shop_sell_card")
+    ) {
+        Column {
+            Box(
+                Modifier.fillMaxWidth().weight(1f).background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(listOf(DmLavenderSoft, Color(0xFFFFE3D3)))
+                ),
+                contentAlignment = Alignment.Center
+            ) { Text("🛒", fontSize = 40.sp) }
+            Box(Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.TopCenter) {
+                Surface(
+                    shape = CircleShape,
+                    color = DmLavenderAccent,
+                    border = androidx.compose.foundation.BorderStroke(3.dp, Color.White),
+                    modifier = Modifier.offset(y = (-16).dp).size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                }
+                Text(
+                    "বিক্রি করুন",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = DmInkDark,
+                    modifier = Modifier.padding(top = 22.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShopStoryCard(p: com.example.data.model.ShopProduct, onClick: () -> Unit) {
+    val isNew = p.kind == com.example.data.model.ShopKind.NEW
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFFEDEDF0),
+        modifier = Modifier.width(108.dp).height(176.dp).testTag("chatbox_shop_story_${p.id}")
+    ) {
+        Box {
+            val img = p.images.firstOrNull()
+            if (img.isNullOrBlank()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("🛍️", fontSize = 36.sp) }
+            } else {
+                AsyncImage(model = img, contentDescription = p.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            Box(
+                Modifier.fillMaxSize().background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.25f),
+                        0.45f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = 0.75f)
+                    )
+                )
+            )
+            // Top-left: seller (2nd hand) or "নতুন" badge (admin's New Shopping), like FB's story avatar.
+            if (isNew) {
+                Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFF85606), modifier = Modifier.padding(6.dp)) {
+                    Text("নতুন", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                }
+            } else {
+                Box(Modifier.padding(6.dp).size(30.dp).clip(CircleShape).background(DmLavenderAccent).padding(2.dp)) {
+                    MessengerAvatar(label = p.sellerName.ifBlank { "S" }, size = 26.dp)
+                }
+            }
+            if (p.discountPercent > 0) {
+                Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFE53935), modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)) {
+                    Text("-${p.discountPercent}%", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                }
+            }
+            Column(Modifier.align(Alignment.BottomStart).padding(8.dp)) {
+                Text(
+                    com.example.data.model.ShopRules.taka(p.price),
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.sp
+                )
+                Text(
+                    p.title,
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 13.sp
+                )
+            }
+        }
     }
 }
 

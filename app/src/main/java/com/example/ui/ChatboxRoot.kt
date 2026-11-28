@@ -272,6 +272,26 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
         }
 
         val uid = currentUser?.uid.orEmpty()
+        // Latest Shop posts for the stories strip on the Chatbox page (signed-in users only).
+        val shopFeedContext = LocalContext.current
+        val shopFeedRepo = remember { com.example.data.repository.ShopRepository(shopFeedContext.applicationContext) }
+        val shopFeed by remember(uid) {
+            if (uid.isBlank()) kotlinx.coroutines.flow.flowOf(emptyList<com.example.data.model.ShopProduct>())
+            else kotlinx.coroutines.flow.combine(
+                shopFeedRepo.observeProducts(com.example.data.model.ShopKind.NEW),
+                shopFeedRepo.observeProducts(com.example.data.model.ShopKind.USED)
+            ) { a, b ->
+                (a.getOrNull().orEmpty() + b.getOrNull().orEmpty())
+                    .filter { it.isAvailable }
+                    .sortedByDescending { it.createdAtMs }
+                    .take(20)
+            }
+        }.collectAsState(initial = emptyList())
+        var shopDeepLink by remember { mutableStateOf<com.example.ui.screens.ShopDeepLink?>(null) }
+        fun openShop(link: com.example.ui.screens.ShopDeepLink) {
+            shopDeepLink = link
+            viewModel.selectTab(AppTab.Core(CoreAppTab.SHOP))
+        }
         // Show the linked Gmail, never the private "<number>@phone.chatbox.app" login address.
         val knownGmailsForHeader by viewModel.knownGmails.collectAsState()
         val visibleEmail = remember(currentUser, gmailRequired, knownGmailsForHeader) {
@@ -423,7 +443,11 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                 archivedThreadIds = chatboxArchivedThreads,
                                 deletedChatAt = chatboxDeletedAt,
                                 onSetThreadArchived = viewModel::setThreadArchived,
-                                onDeleteChat = viewModel::deleteChat
+                                onDeleteChat = viewModel::deleteChat,
+                                shopFeed = shopFeed,
+                                onOpenShopProduct = { p -> openShop(com.example.ui.screens.ShopDeepLink.Product(p.id, p.kind)) },
+                                onSellInShop = { openShop(com.example.ui.screens.ShopDeepLink.SellUsed) },
+                                onOpenShop = { openShop(com.example.ui.screens.ShopDeepLink.Home) }
                             )
                             CoreAppTab.SAIRA -> SairaAiScreen(
                                 currentUserId = uid,
@@ -468,7 +492,9 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                 isAdmin = isAdmin,
                                 isOnline = isOnline,
                                 appUpdateActive = appUpdate.active,
-                                onAppUpdateClick = { viewModel.openUpdateDialog(true) }
+                                onAppUpdateClick = { viewModel.openUpdateDialog(true) },
+                                deepLink = shopDeepLink,
+                                onDeepLinkHandled = { shopDeepLink = null }
                             )
                             CoreAppTab.CALLS -> CallsScreen(
                                 isOnline = isOnline,

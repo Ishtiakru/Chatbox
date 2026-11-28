@@ -117,6 +117,14 @@ private val ShopBg = Color(0xFFF5F5F7)
 private val ShopInk = Color(0xFF1D1D1F)
 private val ShopMuted = Color(0xFF6E6E73)
 
+/** Opens a Shop page from outside (e.g. the shop posts strip on the Chatbox page). */
+sealed interface ShopDeepLink {
+    data class Product(val productId: String, val kind: ShopKind) : ShopDeepLink
+    /** "আপনার জিনিস বিক্রি করুন" — the 2nd-hand sell form. */
+    data object SellUsed : ShopDeepLink
+    data object Home : ShopDeepLink
+}
+
 private sealed interface ShopRoute {
     data object Home : ShopRoute
     data class Market(val kind: ShopKind) : ShopRoute
@@ -146,11 +154,30 @@ fun ShopScreen(
     isOnline: Boolean,
     appUpdateActive: Boolean,
     onAppUpdateClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    deepLink: ShopDeepLink? = null,
+    onDeepLinkHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val repo = remember { ShopRepository(context.applicationContext) }
     val stack = remember { mutableStateListOf<ShopRoute>(ShopRoute.Home) }
+    LaunchedEffect(deepLink) {
+        val link = deepLink ?: return@LaunchedEffect
+        stack.clear()
+        stack.add(ShopRoute.Home)
+        when (link) {
+            is ShopDeepLink.Product -> {
+                stack.add(ShopRoute.Market(link.kind))
+                stack.add(ShopRoute.Detail(link.productId, link.kind))
+            }
+            ShopDeepLink.SellUsed -> {
+                stack.add(ShopRoute.Market(ShopKind.USED))
+                stack.add(ShopRoute.Sell(ShopKind.USED))
+            }
+            ShopDeepLink.Home -> Unit
+        }
+        onDeepLinkHandled()
+    }
     val route = stack.last()
     fun go(r: ShopRoute) { stack.add(r) }
     fun back() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
@@ -198,7 +225,12 @@ fun ShopScreen(
             )
             is ShopRoute.Detail -> {
                 val p = find(route.productId, route.kind)
-                if (p == null) {
+                val stillLoading = (if (route.kind == ShopKind.NEW) newProducts else usedProducts) == null
+                if (p == null && stillLoading) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        androidx.compose.material3.CircularProgressIndicator(color = ShopOrange)
+                    }
+                } else if (p == null) {
                     Missing(onBack = { back() })
                 } else ProductDetail(
                     product = p,
