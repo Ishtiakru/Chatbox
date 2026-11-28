@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -80,6 +81,11 @@ import com.example.R
 import com.example.data.ai.SairaPrompts
 import com.example.data.model.AppTab
 import com.example.data.model.CoreAppTab
+import com.example.data.model.OrderStatus
+import com.example.data.model.ShopRules
+import com.example.data.repository.ShopRepository
+import com.example.util.ChatboxNotifier
+import androidx.compose.ui.unit.sp
 import com.example.ui.components.AppUpdateDetailsDialog
 import com.example.ui.components.ChatboxLogoWithUpdateBadge
 import com.example.ui.components.CustomMenuContentScreen
@@ -95,6 +101,7 @@ import com.example.ui.screens.CallsScreen
 import com.example.ui.screens.ChatboxDmScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SairaAiScreen
+import com.example.ui.screens.ShopScreen
 import com.example.ui.theme.ChatboxPrimary
 import com.example.ui.theme.ChatboxSoftLavender
 import com.example.ui.theme.ChatboxTheme
@@ -285,6 +292,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
 
         val navItems = remember(isAdmin, dynamicConfig.customMenus) {
             buildList {
+                add(NavDestinationItem("shop", AppTab.Core(CoreAppTab.SHOP), "Shop", Icons.Rounded.Storefront))
                 add(NavDestinationItem("chatbox", AppTab.Core(CoreAppTab.CHATBOX), "Chatbox", Icons.Rounded.ChatBubbleOutline))
                 add(NavDestinationItem("saira", AppTab.Core(CoreAppTab.SAIRA), "Saira", Icons.Rounded.AutoAwesome))
                 add(NavDestinationItem("calls", AppTab.Core(CoreAppTab.CALLS), "Calls", Icons.Rounded.Phone))
@@ -302,6 +310,34 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                         )
                     )
                 }
+            }
+        }
+
+        // Shop: the admin gets a notification for every new order and a red count on the Shop tab.
+        val shopAlertRepo = remember { ShopRepository(callPermContext.applicationContext) }
+        var shopPendingCount by remember { mutableStateOf(0) }
+        LaunchedEffect(isAdmin, uid) {
+            if (!isAdmin || uid.isBlank()) {
+                shopPendingCount = 0
+                return@LaunchedEffect
+            }
+            val seen = HashSet<String>()
+            var primed = false
+            shopAlertRepo.observeOrders().collect { result ->
+                val orders = result.getOrNull() ?: return@collect
+                shopPendingCount = orders.count { it.status == OrderStatus.PENDING }
+                if (primed) {
+                    orders.filter { it.status == OrderStatus.PENDING && it.id !in seen }.forEach { o ->
+                        ChatboxNotifier.notifyMessage(
+                            callPermContext,
+                            "shop_order_${o.id}",
+                            "🛍️ নতুন অর্ডার · ${ShopRules.taka(o.total)}",
+                            "${o.customerName} (${o.customerPhone})\n${o.productTitle} ×${o.quantity} · ${o.paymentMethod.label}\n${o.deliveryArea.label}"
+                        )
+                    }
+                }
+                orders.forEach { seen += it.id }
+                primed = true
             }
         }
 
@@ -418,6 +454,15 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                     viewModel.simulateIncomingChatboxMessage(tid, body, triggerAutoReplyAfterWait = true)
                                 }
                             )
+                            CoreAppTab.SHOP -> ShopScreen(
+                                currentUserId = uid,
+                                displayName = effectiveDisplayName.orEmpty(),
+                                defaultPhone = (currentUser?.phoneNumber?.ifBlank { null } ?: localUserProfile.phoneNumber).orEmpty(),
+                                isAdmin = isAdmin,
+                                isOnline = isOnline,
+                                appUpdateActive = appUpdate.active,
+                                onAppUpdateClick = { viewModel.openUpdateDialog(true) }
+                            )
                             CoreAppTab.CALLS -> CallsScreen(
                                 isOnline = isOnline,
                                 appUpdateActive = appUpdate.active,
@@ -524,6 +569,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                             selected = selected,
                                             displayName = effectiveDisplayName,
                                             avatarPath = userAvatarPath,
+                                            badge = if (item.id == "shop") shopPendingCount else 0,
                                             tint = if (selected) ChatboxPrimary else DmLavenderAccent.copy(alpha = 0.72f)
                                         )
                                     },
@@ -558,6 +604,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                             selected = selected,
                                             displayName = effectiveDisplayName,
                                             avatarPath = userAvatarPath,
+                                            badge = if (item.id == "shop") shopPendingCount else 0,
                                             tint = if (selected) ChatboxPrimary else DmLavenderAccent.copy(alpha = 0.72f)
                                         )
                                     },
@@ -610,6 +657,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                                 selected = selected,
                                                 displayName = effectiveDisplayName,
                                                 avatarPath = userAvatarPath,
+                                                badge = if (item.id == "shop") shopPendingCount else 0,
                                                 tint = if (selected) ChatboxPrimary else DmLavenderAccent.copy(alpha = 0.72f)
                                             )
                                             Spacer(Modifier.height(2.dp))
@@ -707,7 +755,8 @@ private fun NavTabIcon(
     selected: Boolean,
     displayName: String,
     avatarPath: String?,
-    tint: Color
+    tint: Color,
+    badge: Int = 0
 ) {
     if (item.tab is AppTab.Core && item.tab.tab == CoreAppTab.PROFILE) {
         val colors = LocalChatboxColors.current
@@ -770,11 +819,27 @@ private fun NavTabIcon(
                 .border(if (selected) 2.dp else 1.dp, ringColor, CircleShape)
         )
     } else {
-        Icon(
-            imageVector = item.icon,
-            contentDescription = item.label,
-            tint = tint,
-            modifier = Modifier.size(22.dp)
-        )
+        Box {
+            Icon(
+                imageVector = item.icon,
+                contentDescription = item.label,
+                tint = tint,
+                modifier = Modifier.size(22.dp)
+            )
+            if (badge > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFFE53935),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(start = 14.dp).testTag("nav_badge_${item.id}")
+                ) {
+                    androidx.compose.material3.Text(
+                        text = if (badge > 99) "99+" else badge.toString(),
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
+            }
+        }
     }
 }
