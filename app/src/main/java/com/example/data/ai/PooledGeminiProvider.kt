@@ -89,7 +89,10 @@ class PooledGeminiProvider(
                     }
                     // A limit only parks this key for THIS model — it still works on the others.
                     is Attempt.Quota -> GeminiModelQuota.markLimit(model, key, outcome.daily)
-                    is Attempt.DeadKey -> pool.markCooling(key, GeminiKeyPool.DEAD_KEY_COOLDOWN_MS)
+                    is Attempt.DeadKey -> pool.markCooling(
+                        key,
+                        if (outcome.invalid) GeminiKeyPool.DEAD_KEY_COOLDOWN_MS else GeminiKeyPool.PERMISSION_COOLDOWN_MS
+                    )
                     is Attempt.ModelGone -> {
                         GeminiModelQuota.markGone(model)
                         continue@models
@@ -147,7 +150,7 @@ class PooledGeminiProvider(
                 } catch (e: KeyQuotaException) {
                     GeminiModelQuota.markLimit(model, key, e.daily)
                 } catch (e: KeyDeadException) {
-                    pool.markCooling(key, GeminiKeyPool.DEAD_KEY_COOLDOWN_MS)
+                    pool.markCooling(key, if (e.invalid) GeminiKeyPool.DEAD_KEY_COOLDOWN_MS else GeminiKeyPool.PERMISSION_COOLDOWN_MS)
                 } catch (e: ModelGoneException) {
                     GeminiModelQuota.markGone(model)
                     continue@models
@@ -177,14 +180,14 @@ class PooledGeminiProvider(
     private sealed interface Attempt {
         data class Ok(val text: String) : Attempt
         data class Quota(val daily: Boolean) : Attempt
-        object DeadKey : Attempt
+        data class DeadKey(val invalid: Boolean) : Attempt
         object ModelGone : Attempt
         object Transient : Attempt
         data class Other(val error: Throwable) : Attempt
     }
 
     private class KeyQuotaException(val daily: Boolean) : Exception("quota")
-    private class KeyDeadException : Exception("invalid api key")
+    private class KeyDeadException(val invalid: Boolean = true) : Exception("invalid api key")
     private class ModelGoneException : Exception("model not found")
     private class KeyTransientException : Exception("transient upstream")
 
@@ -290,8 +293,8 @@ class PooledGeminiProvider(
                 lower.contains("quota") -> Attempt.Quota(GeminiModelQuota.isDailyLimit(raw))
             lower.contains("api_key_invalid") ||
                 lower.contains("api key not valid") ||
-                lower.contains("api_key_not_valid") ||
-                (status == 403 && lower.contains("perm")) -> Attempt.DeadKey
+                lower.contains("api_key_not_valid") -> Attempt.DeadKey(invalid = true)
+            status == 403 && lower.contains("perm") -> Attempt.DeadKey(invalid = false)
             status == 404 || lower.contains("model not found") ||
                 lower.contains("is not found") -> Attempt.ModelGone
             status >= 500 -> Attempt.Transient
@@ -304,7 +307,7 @@ class PooledGeminiProvider(
     private fun classifyToException(status: Int, raw: String): Exception {
         return when (val a = classify(status, raw)) {
             is Attempt.Quota -> KeyQuotaException(a.daily)
-            is Attempt.DeadKey -> KeyDeadException()
+            is Attempt.DeadKey -> KeyDeadException(a.invalid)
             is Attempt.ModelGone -> ModelGoneException()
             is Attempt.Transient -> KeyTransientException()
             else -> RuntimeException("HTTP $status: ${raw.take(300)}")
@@ -355,8 +358,8 @@ class PooledGeminiProvider(
         const val ID = "gemini-pool"
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta/models"
         /** Limit answers come back in ~0.1 s, so walking several models stays fast. */
-        private const val MAX_KEY_ATTEMPTS = 18
-        private const val PER_MODEL_ATTEMPTS = 4
+        private const val MAX_KEY_ATTEMPTS = 24
+        private const val PER_MODEL_ATTEMPTS = 5
         private const val POOL_BUDGET_MS = 30_000L
         private const val MODEL_SWITCH_AFTER_TRANSIENTS = 2
         private const val GENERATE_READ_TIMEOUT_MS = 12_000

@@ -47,7 +47,11 @@ object SairaAiClient {
             // down / exhausted / unconfigured, fall back to a friendly message so
             // Saira always responds smoothly instead of showing an error.
             neverThrow = true,
-            safetyNet = { error -> AiSafeResponses.forError(error) }
+            coolPrimary = false,
+            safetyNet = { error ->
+                AiDiagnostics.report("chatSafetyNet", error)
+                AiSafeResponses.forError(error)
+            }
         )
     }
 
