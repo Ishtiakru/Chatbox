@@ -50,7 +50,7 @@ val DmInkDark = Color(0xFF1E1930)
 val DmInkMuted = Color(0xFF6B657D)
 
 val LoginBg = Color(0xFFFDFEFF)
-val LoginBrandBlue = Color(0xFF0866FF)
+val LoginBrandBlue = Color(0xFF8B5CF6)
 val LoginFieldBorder = Color(0xFFDADDE3)
 val LoginLogoRing = Color(0xFFE0E3E8)
 val LoginInkDark = Color(0xFF1C1E21)
