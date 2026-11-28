@@ -51,6 +51,7 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.material3.Surface
 import com.example.ui.i18n.Text
 import androidx.compose.runtime.Composable
@@ -137,6 +138,8 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
     val selectedTab by viewModel.selectedTab.collectAsState()
     val activeThreadId by viewModel.activeThreadId.collectAsState()
     val activeCall by viewModel.activeCall.collectAsState()
+    val chatboxArchivedThreads by viewModel.chatboxArchivedThreads.collectAsState()
+    val chatboxDeletedAt by viewModel.chatboxDeletedAt.collectAsState()
     val callEngine by viewModel.callEngine.collectAsState()
     val callPermContext = LocalContext.current
     var pendingCallAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -416,7 +419,11 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                 onRequestLogin = viewModel::requestLogin,
                                 sairaOffThreadIds = if (oneMinAutoReplyEnabled) sairaOffThreads else chatboxThreads.map { it.id }.toSet(),
                                 onSetThreadSaira = viewModel::setThreadSairaEnabled,
-                                onMarkThreadSeen = viewModel::markThreadSeen
+                                onMarkThreadSeen = viewModel::markThreadSeen,
+                                archivedThreadIds = chatboxArchivedThreads,
+                                deletedChatAt = chatboxDeletedAt,
+                                onSetThreadArchived = viewModel::setThreadArchived,
+                                onDeleteChat = viewModel::deleteChat
                             )
                             CoreAppTab.SAIRA -> SairaAiScreen(
                                 currentUserId = uid,
@@ -680,14 +687,14 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                         containerColor = colors.background,
                         topBar = navBar
                     ) { innerPadding ->
-                        mainContent(Modifier.fillMaxSize().padding(innerPadding))
+                        mainContent(Modifier.fillMaxSize().rootContentInsets(innerPadding))
                     }
                 } else {
                     Scaffold(
                         containerColor = colors.background,
                         bottomBar = navBar
                     ) { innerPadding ->
-                        mainContent(Modifier.fillMaxSize().padding(innerPadding))
+                        mainContent(Modifier.fillMaxSize().rootContentInsets(innerPadding))
                     }
                 }
             }
@@ -700,7 +707,8 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                     peerName = call.peerName,
                     isVideo = call.isVideo,
                     onAccept = { withCallPermissions(call.isVideo) { viewModel.acceptCall() } },
-                    onDecline = viewModel::declineCall
+                    onDecline = viewModel::declineCall,
+                    photoUrl = chatboxThreads.firstOrNull { it.id == call.threadId }?.photoUrl?.ifBlank { null }
                 )
             } else {
                 CallsActiveCallDialog(
@@ -843,3 +851,8 @@ private fun NavTabIcon(
         }
     }
 }
+
+/** Scaffold padding that also counts as consumed, so `imePadding()` below doesn't add the nav bar twice. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+private fun Modifier.rootContentInsets(padding: androidx.compose.foundation.layout.PaddingValues): Modifier =
+    this.padding(padding).consumeWindowInsets(padding)

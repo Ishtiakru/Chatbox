@@ -84,6 +84,20 @@ fun ChatVideoPlayerDialog(source: String, onDismiss: () -> Unit) {
     var loading by remember(source) { mutableStateOf(true) }
     var error by remember(source) { mutableStateOf<String?>(null) }
     var viewRef by remember { mutableStateOf<VideoView?>(null) }
+    val appCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val playable by androidx.compose.runtime.produceState<String?>(
+        initialValue = if (com.example.util.FirestoreMedia.isMediaUrl(source)) null else source,
+        source
+    ) {
+        if (com.example.util.FirestoreMedia.isMediaUrl(source)) {
+            val f = com.example.util.FirestoreMedia.localFile(appCtx, source)
+            if (f == null) {
+                loading = false
+                error = "ভিডিওটি আনা যায়নি। ইন্টারনেট চেক করুন।"
+            }
+            value = f?.absolutePath
+        }
+    }
 
     DisposableEffect(source) {
         onDispose { runCatching { viewRef?.stopPlayback() } }
@@ -100,7 +114,8 @@ fun ChatVideoPlayerDialog(source: String, onDismiss: () -> Unit) {
                 .testTag("chatbox_video_player"),
             contentAlignment = Alignment.Center
         ) {
-            AndroidView(
+            val videoSource = playable
+            if (videoSource != null) AndroidView(
                 modifier = Modifier.fillMaxWidth(),
                 factory = { ctx ->
                     VideoView(ctx).apply {
@@ -118,7 +133,7 @@ fun ChatVideoPlayerDialog(source: String, onDismiss: () -> Unit) {
                             error = "ভিডিওটি চালানো যায়নি। ইন্টারনেট চেক করুন।"
                             true
                         }
-                        setVideoPath(source)
+                        setVideoPath(videoSource)
                     }
                 }
             )

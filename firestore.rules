@@ -764,6 +764,21 @@ service cloud.firestore {
         && (isSparkAdmin() || (resource.data.kind == 'used' && resource.data.sellerUid == request.auth.uid));
     }
 
+    // Small photos / voice notes (catbox stopped accepting uploads; Storage needs billing).
+    // One Blob per document, write-once, readable by signed-in users who have the link.
+    match /media/{mediaId} {
+      allow get: if isSignedIn();
+      allow list, update: if false;
+      allow create: if isSignedIn()
+        && incoming().keys().hasOnly(['data', 'mime', 'size', 'ownerUid', 'createdAt'])
+        && incoming().ownerUid == request.auth.uid
+        && incoming().data is bytes && incoming().data.size() <= 950000
+        && incoming().mime is string && incoming().mime.size() <= 60
+        && incoming().size is int
+        && incoming().createdAt == request.time;
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
     function shopProductAt(id) {
       return get(/databases/$(database)/documents/shopProducts/$(id)).data;
     }

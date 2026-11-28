@@ -53,8 +53,10 @@ class ShopRepository(private val context: Context) {
     /** Compresses a picked photo (max 1280 px, JPEG) and uploads it; returns the https link. */
     suspend fun uploadPhoto(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val bytes = compress(uri) ?: return@withContext MediaHost.upload(context, uri)
-            MediaHost.uploadBytes(bytes, "shop_${System.currentTimeMillis()}.jpg")
+            val bytes = compress(uri)
+                ?: context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: return@withContext Result.failure(java.io.IOException("ছবিটা খোলা যায়নি"))
+            MediaHost.uploadImageBytes(context, bytes)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
