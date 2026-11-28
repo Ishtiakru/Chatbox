@@ -38,7 +38,7 @@ sealed interface UiState<out T> {
 }
 
 enum class CoreAppTab {
-    CHATBOX, SAIRA, CALLS, PROFILE, ADMIN
+    SHOP, CHATBOX, SAIRA, CALLS, PROFILE, ADMIN
 }
 
 sealed interface AppTab {

@@ -726,6 +726,102 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
     }
 
+    // ───────────── Chatbox Shop ─────────────
+    // New Shopping: only the admin posts. 2nd Hand: any user may post their own item.
+    function isValidShopProduct(d) {
+      return d.keys().hasOnly(['kind', 'title', 'price', 'oldPrice', 'category', 'description', 'images',
+          'stock', 'condition', 'location', 'sellerUid', 'sellerName', 'sellerPhone', 'status', 'createdAt', 'updatedAt'])
+        && d.kind in ['new', 'used']
+        && d.title is string && d.title.size() > 0 && d.title.size() <= 120
+        && d.price is int && d.price > 0 && d.price <= 100000000
+        && d.oldPrice is int && d.oldPrice >= 0 && d.oldPrice <= 100000000
+        && d.category is string && d.category.size() <= 40
+        && d.description is string && d.description.size() <= 3000
+        && d.images is list && d.images.size() <= 6
+        && d.stock is int && d.stock >= 0 && d.stock <= 100000
+        && d.condition is string && d.condition.size() <= 20
+        && d.location is string && d.location.size() <= 80
+        && d.sellerUid is string && d.sellerUid.size() <= 128
+        && d.sellerName is string && d.sellerName.size() <= 80
+        && d.sellerPhone is string && d.sellerPhone.size() <= 15
+        && d.status in ['active', 'sold'];
+    }
+
+    match /shopProducts/{productId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn()
+        && isValidShopProduct(incoming())
+        && incoming().createdAt == request.time
+        && incoming().sellerUid == request.auth.uid
+        && (incoming().kind == 'used' || isSparkAdmin());
+      allow update: if isSignedIn()
+        && isValidShopProduct(incoming())
+        && incoming().kind == existing().kind
+        && incoming().sellerUid == existing().sellerUid
+        && incoming().createdAt == existing().createdAt
+        && (isSparkAdmin() || (existing().kind == 'used' && existing().sellerUid == request.auth.uid));
+      allow delete: if isSignedIn()
+        && (isSparkAdmin() || (resource.data.kind == 'used' && resource.data.sellerUid == request.auth.uid));
+    }
+
+    function shopProductAt(id) {
+      return get(/databases/$(database)/documents/shopProducts/$(id)).data;
+    }
+
+    // Orders go to the admin's Order Box. Price, delivery charge (Dhaka 70 / outside 120) and total
+    // are re-checked here so a modified app can't change them.
+    match /shopOrders/{orderId} {
+      allow get, list: if isSignedIn()
+        && (isSparkAdmin() || resource.data.buyerUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && incoming().keys().hasOnly(['productId', 'productTitle', 'productImage', 'kind', 'unitPrice', 'quantity',
+            'deliveryArea', 'deliveryCharge', 'total', 'customerName', 'customerPhone', 'address', 'note',
+            'paymentMethod', 'trxId', 'buyerUid', 'sellerUid', 'sellerName', 'sellerPhone', 'status', 'createdAt'])
+        && incoming().buyerUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().productId is string && incoming().productId.size() > 0 && incoming().productId.size() <= 64
+        && exists(/databases/$(database)/documents/shopProducts/$(incoming().productId))
+        && shopProductAt(incoming().productId).status == 'active'
+        && shopProductAt(incoming().productId).stock > 0
+        && incoming().unitPrice == shopProductAt(incoming().productId).price
+        && incoming().kind == shopProductAt(incoming().productId).kind
+        && incoming().quantity is int && incoming().quantity >= 1 && incoming().quantity <= 20
+        && incoming().deliveryArea in ['inside', 'outside']
+        && incoming().deliveryCharge == (incoming().deliveryArea == 'inside' ? 70 : 120)
+        && incoming().total == incoming().unitPrice * incoming().quantity + incoming().deliveryCharge
+        && incoming().customerName is string && incoming().customerName.size() >= 2 && incoming().customerName.size() <= 80
+        && incoming().customerPhone is string && incoming().customerPhone.matches('^01[3-9][0-9]{8}$')
+        && incoming().address is string && incoming().address.size() >= 5 && incoming().address.size() <= 300
+        && incoming().note is string && incoming().note.size() <= 300
+        && incoming().paymentMethod in ['bkash', 'nagad', 'cod']
+        && incoming().trxId is string && incoming().trxId.size() <= 40
+        && (incoming().paymentMethod == 'cod' || incoming().trxId.size() >= 6)
+        && incoming().productTitle is string && incoming().productTitle.size() <= 120
+        && incoming().productImage is string && incoming().productImage.size() <= 500
+        && incoming().sellerUid is string && incoming().sellerUid.size() <= 128
+        && incoming().sellerName is string && incoming().sellerName.size() <= 80
+        && incoming().sellerPhone is string && incoming().sellerPhone.size() <= 15;
+      // Admin moves the order along; a buyer may only cancel their own order while it is new.
+      allow update: if isSignedIn()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && incoming().status in ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled']
+        && (isSparkAdmin()
+          || (existing().buyerUid == request.auth.uid && existing().status == 'pending' && incoming().status == 'cancelled'));
+      allow delete: if false;
+    }
+
+    match /settings/shopConfig {
+      allow get: if isSignedIn();
+      allow list, delete: if false;
+      allow create, update: if isSparkAdmin()
+        && incoming().keys().hasOnly(['bkashNumber', 'nagadNumber', 'bannerText', 'updatedBy', 'updatedAt'])
+        && incoming().bkashNumber is string && incoming().bkashNumber.size() <= 15
+        && incoming().nagadNumber is string && incoming().nagadNumber.size() <= 15
+        && incoming().bannerText is string && incoming().bannerText.size() <= 160
+        && incoming().updatedBy == request.auth.uid;
+    }
+
     match /settings/{appearance} {
       allow get: if isSignedIn() && appearance in ['sparkTheme', 'sparkMenu'];
       allow create, update: if appearance in ['sparkTheme', 'sparkMenu']
