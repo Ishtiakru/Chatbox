@@ -67,6 +67,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -183,12 +185,31 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     private val chatboxThreadsMutex = Mutex()
     private val attachMutex = Mutex()
 
+    /** Live presence per peer uid: (Chatbox open now, server time of their last update). In memory only. */
+    private val _peerPresence = MutableStateFlow<Map<String, Pair<Boolean, Long>>>(emptyMap())
+
+    /** Re-evaluates presence staleness (a phone that died with Chatbox open stops being "Active"). */
+    private val presenceClock = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(30_000L)
+        }
+    }
+
     val chatboxThreads: StateFlow<List<ChatboxThread>> = combine(
         prefs.chatboxThreads,
-        _pendingCreatedThreads
-    ) { stored, pending ->
+        _pendingCreatedThreads,
+        _peerPresence,
+        presenceClock
+    ) { stored, pending, presence, now ->
         val storedIds = stored.map { it.id }.toSet()
-        pending.filterNot { it.id in storedIds } + stored
+        (pending.filterNot { it.id in storedIds } + stored).map { t ->
+            if (t.isGroup || t.peerUid.isBlank()) return@map t
+            // Real people: Active only while Chatbox is open on their phone (fresh heartbeat).
+            val p = presence[t.peerUid]
+            val active = p != null && p.first && p.second > 0L && now - p.second < PRESENCE_STALE_MS
+            t.copy(online = active, lastActiveAtMs = p?.second ?: t.lastActiveAtMs)
+        }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val chatboxMessages: StateFlow<Map<String, List<ChatboxMessage>>> = prefs.chatboxMessages
@@ -382,6 +403,22 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
             com.example.util.AppPresence.foregroundFlow.collect { visible ->
                 if (!visible) replyToPendingAfterOwnerLeft()
             }
+        }
+        // Own presence: "Active now" for others while Chatbox is on screen (heartbeat), offline when it isn't.
+        viewModelScope.launch {
+            combine(com.example.util.AppPresence.foregroundFlow, currentUser) { visible, user -> visible to user?.uid }
+                .distinctUntilChanged()
+                .collectLatest { (visible, uid) ->
+                    if (uid.isNullOrBlank()) return@collectLatest
+                    if (!visible) {
+                        liveChatRepo.setOwnPresence(uid, online = false)
+                        return@collectLatest
+                    }
+                    while (currentCoroutineContext().isActive) {
+                        liveChatRepo.setOwnPresence(uid, online = true)
+                        delay(PRESENCE_HEARTBEAT_MS)
+                    }
+                }
         }
         viewModelScope.launch {
             currentUser.collect { user ->
@@ -1177,6 +1214,7 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
             senderName = senderDisplayName,
             text = trimmed,
             time = timeString,
+            sentAtMs = System.currentTimeMillis(),
             kind = kind,
             imageUri = imageUri,
             audioPath = audioPath,
@@ -1529,6 +1567,7 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
             senderName = "Saira",
             text = body,
             time = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date()),
+            sentAtMs = System.currentTimeMillis(),
             kind = ChatboxMessageKind.TEXT
         )
         chatboxMessagesMutex.withLock {
@@ -2745,6 +2784,9 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         while (currentCoroutineContext().isActive) {
             try {
                 liveChatRepo.observePeerProfile(peerUid).collect { profile ->
+                    if (profile != null) {
+                        _peerPresence.value = _peerPresence.value + (peerUid to (profile.online to profile.lastActiveAtMs))
+                    }
                     val url = profile?.photoUrl ?: return@collect
                     chatboxThreads.value
                         .filter { !it.isGroup && it.peerUid == peerUid && it.photoUrl != url }
@@ -2818,6 +2860,7 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                         senderName = if (mine) "" else thread.name,
                         text = text,
                         time = fmt.format(m.sentAt?.toDate() ?: Date()),
+                        sentAtMs = m.sentAt?.toDate()?.time ?: System.currentTimeMillis(),
                         kind = when {
                             img != null -> ChatboxMessageKind.IMAGE
                             vid != null -> ChatboxMessageKind.VIDEO
@@ -2909,6 +2952,10 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     companion object {
+        /** Own "online" heartbeat while Chatbox is on screen. */
+        const val PRESENCE_HEARTBEAT_MS = 60_000L
+        /** A peer whose last heartbeat is older than this counts as offline (app killed / no internet). */
+        const val PRESENCE_STALE_MS = 150_000L
         private const val LIVE_TAG = "ChatboxLiveSync"
         const val DEFAULT_AUTO_REPLY_WAIT_MS = 10_000L
         /** Marks Saira-written live messages so the other side's Saira never answers them. */

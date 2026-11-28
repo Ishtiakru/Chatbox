@@ -363,7 +363,9 @@ class LiveChatRepository(private val context: Context) {
                             displayName = snap.getString("displayName") ?: "Chatbox User",
                             shortId = snap.getString("shortId").orEmpty(),
                             about = snap.getString("about").orEmpty(),
-                            photoUrl = snap.getString("photoUrl").orEmpty()
+                            photoUrl = snap.getString("photoUrl").orEmpty(),
+                            online = snap.getBoolean("online") == true,
+                            lastActiveAtMs = snap.getTimestamp("lastActiveAt")?.toDate()?.time ?: 0L
                         )
                     )
                 } else {
@@ -578,6 +580,24 @@ class LiveChatRepository(private val context: Context) {
             throw e
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * Presence: [online] = Chatbox is on screen right now. lastActiveAt is the server time, so
+     * "Active 5m ago" is right even when the phone clock is wrong.
+     */
+    suspend fun setOwnPresence(uid: String, online: Boolean): Result<Unit> {
+        if (!ChatboxConstants.VALID_ID_REGEX.matches(uid)) return Result.failure(IllegalArgumentException("bad uid"))
+        return try {
+            db.collection("profiles").document(uid)
+                .update(mapOf("online" to online, "lastActiveAt" to FieldValue.serverTimestamp())).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("LiveChatRepository", "presence update failed: ${e.message}")
+            Result.failure(e)
         }
     }
 

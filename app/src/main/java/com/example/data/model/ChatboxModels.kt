@@ -122,7 +122,9 @@ data class ChatboxThread(
     /** The peer's public profile photo (https link) — blank = initials. */
     val photoUrl: String = "",
     /** Id of the newest message the peer has seen ("live_…") — drives the Seen avatar. */
-    val peerSeenMessageId: String = ""
+    val peerSeenMessageId: String = "",
+    /** When the peer last had Chatbox open (server time, ms); 0 = unknown. Live presence, not chat data. */
+    val lastActiveAtMs: Long = 0L
 )
 
 @Serializable
@@ -137,8 +139,22 @@ data class ChatboxMessage(
     val audioPath: String? = null,
     val audioDurationMs: Long? = null,
     val videoUrl: String? = null,
-    val isRestoredHistory: Boolean = false
+    val isRestoredHistory: Boolean = false,
+    /** When the message was sent (ms since epoch); 0 = unknown (older messages — see [messageSentAtMs]). */
+    val sentAtMs: Long = 0L
 )
+
+private val EMBEDDED_MILLIS = Regex("(?<![0-9])(1[5-9][0-9]{11})(?![0-9])")
+
+/**
+ * Send time of [msg]: [ChatboxMessage.sentAtMs], or the millisecond stamp most local ids carry
+ * ("msg_1764345600000_1234", "inc_…", "saira_…", "call_msg_…"); 0 when unknown.
+ */
+fun messageSentAtMs(msg: ChatboxMessage): Long {
+    if (msg.sentAtMs > 0L) return msg.sentAtMs
+    val ms = EMBEDDED_MILLIS.find(msg.id)?.groupValues?.get(1)?.toLongOrNull() ?: return 0L
+    return if (ms <= System.currentTimeMillis() + 86_400_000L) ms else 0L
+}
 
 @Serializable
 data class ChatboxCallEntry(
@@ -205,7 +221,11 @@ data class UserProfile(
     val displayName: String = "",
     val shortId: String = "",
     val about: String = "",
-    val photoUrl: String = ""
+    val photoUrl: String = "",
+    /** true while Chatbox is open on that person's phone (see [lastActiveAtMs] for staleness). */
+    val online: Boolean = false,
+    /** Server time of their last presence update (ms); 0 = never. */
+    val lastActiveAtMs: Long = 0L
 )
 
 @Keep

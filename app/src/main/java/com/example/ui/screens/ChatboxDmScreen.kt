@@ -114,6 +114,7 @@ import com.example.data.model.ChatboxConstants
 import com.example.data.model.ChatboxMessage
 import com.example.data.model.ChatboxMessageKind
 import com.example.data.model.ChatboxThread
+import com.example.data.model.messageSentAtMs
 import com.example.data.model.PeerSearchState
 import com.example.data.model.UserProfile
 import com.example.data.model.DisappearingOption
@@ -1098,6 +1099,14 @@ private fun ChatboxThreadPane(
     }
     val showOnlineDot = thread.online && !isBlocked
     val disappearingOption = DisappearingOption.fromKey(thread.disappearingKey)
+    // Ticks so "Active 5m ago" and message times stay current.
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     var draft by remember(thread.id) { mutableStateOf("") }
     var searchOpen by remember(thread.id) { mutableStateOf(false) }
@@ -1224,14 +1233,22 @@ private fun ChatboxThreadPane(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        // Real people: "Active now" only while Chatbox is open on their phone,
+                        // otherwise "Offline · Active 5m ago".
+                        val presence = when {
+                            thread.isGroup -> thread.role
+                            thread.online -> "Active now"
+                            thread.peerUid.isNotBlank() ->
+                                if (thread.lastActiveAtMs > 0L) "Offline · ${lastActiveLabel(thread.lastActiveAtMs, nowMs)}"
+                                else "Offline"
+                            else -> thread.role
+                        }
                         val subtitle = when {
                             isBlocked -> "Blocked"
                             disappearingOption != DisappearingOption.OFF ->
                                 "Disappearing: ${disappearingOption.shortLabel}"
-                            isMuted -> "Active now · Muted"
-                            thread.isGroup -> thread.role
-                            thread.online -> "Active now"
-                            else -> thread.role
+                            isMuted -> "$presence · Muted"
+                            else -> presence
                         }
                         Text(
                             text = subtitle,
@@ -1524,8 +1541,23 @@ private fun ChatboxThreadPane(
                 val isMe = msg.from == "me"
                 val isSairaAutoReply = thread.id != "saira" && !isMe && msg.senderName == "Saira"
                 val showLeftAvatar = !isMe && (nextMsg == null || nextMsg.from == "me" || nextMsg.senderName != msg.senderName)
+                val sentAt = messageSentAtMs(msg)
 
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    // Messenger-style time in the middle when a new burst of messages starts.
+                    val prevAt = displayedMessages.getOrNull(idx - 1)?.let { messageSentAtMs(it) } ?: 0L
+                    if (sentAt > 0L && (idx == 0 || prevAt <= 0L || sentAt - prevAt >= TIME_DIVIDER_GAP_MS)) {
+                        Text(
+                            text = messageTimeLabel(sentAt, nowMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DmInkMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp)
+                                .testTag("message_time_divider")
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start,
@@ -1687,24 +1719,33 @@ private fun ChatboxThreadPane(
                         }
                     }
 
-                    // Tap a message → small "Seen" / "Sent" (mine) or its time (theirs).
+                    // Tap a message → when it was sent under it (+ "Seen" / "Sent" for mine).
                     if (tappedMessageId != null && tappedMessageId == msg.id && msg.from != "system") {
                         val msgIdx = messageIndexById[msg.id] ?: -1
-                        val label = when {
-                            !isMe -> msg.time
+                        val timeText = if (sentAt > 0L) messageTimeLabel(sentAt, nowMs) else msg.time
+                        val status = when {
+                            !isMe -> null
                             thread.readReceiptsEnabled && seenIndex >= 0 && msgIdx in 0..seenIndex -> "Seen"
                             else -> "Sent"
                         }
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = DmInkMuted,
-                            textAlign = if (isMe) TextAlign.End else TextAlign.Start,
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 2.dp, start = if (isMe) 0.dp else 40.dp, end = 4.dp)
-                                .testTag("message_status_label")
-                        )
+                                .testTag("message_status_label"),
+                            horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start
+                        ) {
+                            Text(
+                                text = timeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = DmInkMuted,
+                                modifier = Modifier.testTag("message_sent_time")
+                            )
+                            if (status != null) {
+                                Text(" · ", style = MaterialTheme.typography.labelSmall, color = DmInkMuted)
+                                Text(text = status, style = MaterialTheme.typography.labelSmall, color = DmInkMuted)
+                            }
+                        }
                     }
                     // Messenger-style read receipt: the peer's small photo under the newest message they've seen.
                     if (msg.id.isNotBlank() && msg.id == seenAvatarMessageId && !isBlocked) {
@@ -2041,3 +2082,42 @@ private fun PeerSearchResultCard(
 /** Remote media (https) loads by URL; local media loads from the app's files. */
 private fun mediaModel(path: String): Any =
     if (path.startsWith("http://") || path.startsWith("https://")) path else File(path)
+
+
+/** A gap this long between two messages starts a new time divider (Messenger-style). */
+private const val TIME_DIVIDER_GAP_MS = 30 * 60_000L
+
+/** "Active just now" / "Active 5m ago" / "Active 2h ago" / "Active 3d ago" / "Active 12 Nov". */
+internal fun lastActiveLabel(lastActiveAtMs: Long, nowMs: Long): String {
+    val diff = (nowMs - lastActiveAtMs).coerceAtLeast(0L)
+    val min = diff / 60_000L
+    return when {
+        min < 1 -> "Active just now"
+        min < 60 -> "Active ${min}m ago"
+        min < 24 * 60 -> "Active ${min / 60}h ago"
+        min < 7 * 24 * 60 -> "Active ${min / (24 * 60)}d ago"
+        else -> "Active " + SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(lastActiveAtMs))
+    }
+}
+
+/** "9:46 PM" today, "Yesterday 9:46 PM", "Mon 9:46 PM" this week, else "28 Nov, 9:46 PM" (+ year if older). */
+internal fun messageTimeLabel(sentAtMs: Long, nowMs: Long): String {
+    val time = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(sentAtMs))
+    val cal = java.util.Calendar.getInstance()
+    cal.timeInMillis = nowMs
+    val todayYear = cal.get(java.util.Calendar.YEAR)
+    cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+    cal.set(java.util.Calendar.MINUTE, 0)
+    cal.set(java.util.Calendar.SECOND, 0)
+    cal.set(java.util.Calendar.MILLISECOND, 0)
+    val startOfToday = cal.timeInMillis
+    val day = 86_400_000L
+    val sentYear = java.util.Calendar.getInstance().apply { timeInMillis = sentAtMs }.get(java.util.Calendar.YEAR)
+    return when {
+        sentAtMs >= startOfToday -> time
+        sentAtMs >= startOfToday - day -> "Yesterday $time"
+        sentAtMs >= startOfToday - 6 * day -> SimpleDateFormat("EEE", Locale.getDefault()).format(Date(sentAtMs)) + " $time"
+        sentYear == todayYear -> SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(sentAtMs)) + ", $time"
+        else -> SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(sentAtMs)) + ", $time"
+    }
+}
