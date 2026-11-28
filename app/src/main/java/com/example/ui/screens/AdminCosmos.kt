@@ -318,7 +318,7 @@ internal fun CosmosHero(profiles: List<UserProfile>, nowMs: Long, adminName: Str
             if (profiles.isEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "ইউজার তালিকা লোড হচ্ছে… (Verify Google চাপলে অ্যাডমিন অনুমতি নতুন হয়)",
+                    "ইউজার তালিকা লোড হচ্ছে… (উপরের Verify চাপলে অ্যাডমিন অনুমতি নতুন হয়)",
                     color = InkOnDarkMuted, style = MaterialTheme.typography.labelSmall
                 )
             }
@@ -804,12 +804,12 @@ internal fun AdminCosmosTab(
     welcomeBanner: String,
     dynamicConfig: SparkDynamicConfig,
     sparkAdminRepo: SparkAdminRepository,
+    profiles: List<UserProfile>,
     adminWrite: suspend (suspend () -> Result<Unit>) -> Result<Unit>,
     onBusy: (Boolean) -> Unit,
     onFeedback: (String, Boolean) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val profiles by remember { sparkAdminRepo.observeAllProfiles() }.collectAsStateCompat(emptyList())
     val capsule by remember { sparkAdminRepo.observeTimeCapsule() }.collectAsStateCompat(TimeCapsule())
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -866,3 +866,90 @@ internal fun AdminCosmosTab(
 @Composable
 private fun <T> kotlinx.coroutines.flow.Flow<T>.collectAsStateCompat(initial: T) =
     androidx.compose.runtime.produceState(initial, this) { collect { value = it } }
+
+
+/**
+ * Always-visible user numbers at the top of the admin panel: total users, active right now,
+ * offline, today and this week. Live (updates the moment someone opens / closes Chatbox).
+ */
+@Composable
+internal fun AdminUserStatsBar(profiles: Result<List<UserProfile>>?, onRetry: () -> Unit) {
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = SpaceDeep,
+        border = BorderStroke(1.dp, CardDarkBorder),
+        modifier = Modifier.fillMaxWidth().testTag("admin_user_stats")
+    ) {
+        Column(
+            modifier = Modifier
+                .background(Brush.horizontalGradient(listOf(SpaceMid, SpaceDeep)))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val list = profiles?.getOrNull()
+            when {
+                profiles == null -> Text("ইউজারের হিসাব আনা হচ্ছে…", color = InkOnDarkMuted, style = MaterialTheme.typography.bodySmall)
+                list == null -> {
+                    Text(
+                        "ইউজারের হিসাব দেখা যাচ্ছে না — উপরের Verify চেপে অ্যাডমিন যাচাই করুন।",
+                        color = Color(0xFFFCA5A5), style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedButton(onClick = onRetry, border = BorderStroke(1.dp, CardDarkBorder)) {
+                        Text("আবার চেষ্টা করুন", color = InkOnDark)
+                    }
+                }
+                else -> {
+                    val total = list.size
+                    val online = list.count { ringOf(it, nowMs) == 0 }
+                    val today = list.count { ringOf(it, nowMs) <= 1 }
+                    val week = list.count { ringOf(it, nowMs) <= 2 }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("👥 ইউজার পরিসংখ্যান", color = InkOnDark, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Box(Modifier.size(8.dp).background(StarOnline, CircleShape))
+                        Spacer(Modifier.width(5.dp))
+                        Text("লাইভ", color = StarOnline, fontSize = 11.sp)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatTile("মোট ইউজার", total, InkOnDark, Modifier.weight(1f), "stat_total")
+                        StatTile("এখন অ্যাক্টিভ", online, StarOnline, Modifier.weight(1f), "stat_online")
+                        StatTile("অফলাইন", total - online, StarDormant, Modifier.weight(1f), "stat_offline")
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatTile("আজ অ্যাক্টিভ", today, StarToday, Modifier.weight(1f), "stat_today")
+                        StatTile("৭ দিনে অ্যাক্টিভ", week, StarWeek, Modifier.weight(1f), "stat_week")
+                        StatTile("নতুন ভার্সনে", list.count { it.lastActiveAtMs > 0L }, Color(0xFF67E8F9), Modifier.weight(1f), "stat_updated")
+                    }
+                    val unknown = list.count { it.lastActiveAtMs <= 0L }
+                    if (unknown > 0) {
+                        Text(
+                            "$unknown জন এখনো পুরনো ভার্সনে — আপডেট না করা পর্যন্ত তাদের অ্যাক্টিভ/অফলাইন জানা যাবে না।",
+                            color = InkOnDarkMuted, style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatTile(label: String, value: Int, color: Color, modifier: Modifier, tag: String) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = CardDark,
+        border = BorderStroke(1.dp, color.copy(alpha = 0.35f)),
+        modifier = modifier.then(if (tag.isNotEmpty()) Modifier.testTag(tag) else Modifier)
+    ) {
+        Column(Modifier.padding(vertical = 10.dp, horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("$value", color = color, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(label, color = InkOnDarkMuted, fontSize = 11.sp, maxLines = 1)
+        }
+    }
+}
