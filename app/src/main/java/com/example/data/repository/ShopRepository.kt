@@ -21,6 +21,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -35,16 +36,45 @@ import java.io.ByteArrayOutputStream
 class ShopRepository(private val context: Context) {
     private val db by lazy { FirebaseProviders.firestore(context) }
 
+    /**
+     * Live product list. Posts whose delete time has passed (1 h after delivery) are hidden at once
+     * and deleted from Firestore by whichever signed-in phone sees them first (rules allow that).
+     */
     fun observeProducts(kind: ShopKind): Flow<Result<List<ShopProduct>>> = callbackFlow {
+        var latest: List<DocumentSnapshot>? = null
+        val purged = HashSet<String>()
+        fun publish() {
+            val docs = latest ?: return
+            val now = System.currentTimeMillis()
+            val live = ArrayList<ShopProduct>(docs.size)
+            for (doc in docs) {
+                val p = doc.toProduct()
+                if (p.isExpired(now)) {
+                    if (purged.add(doc.id)) doc.reference.delete()
+                } else live += p
+            }
+            trySend(Result.success(live.sortedByDescending { it.createdAtMs }))
+        }
         val reg = db.collection("shopProducts").whereEqualTo("kind", kind.key).limit(500)
             .addSnapshotListener { snap, error ->
                 if (error != null) {
                     trySend(Result.failure(error))
                     return@addSnapshotListener
                 }
-                trySend(Result.success(snap?.documents.orEmpty().map { it.toProduct() }.sortedByDescending { it.createdAtMs }))
+                latest = snap?.documents.orEmpty()
+                publish()
             }
-        awaitClose { reg.remove() }
+        // Re-check every minute so a post vanishes on time even if nothing else changes.
+        val ticker = launch {
+            while (true) {
+                kotlinx.coroutines.delay(60_000L)
+                publish()
+            }
+        }
+        awaitClose {
+            ticker.cancel()
+            reg.remove()
+        }
     }.catch { e ->
         if (e is CancellationException) throw e
         emit(Result.failure(e))
@@ -184,6 +214,56 @@ class ShopRepository(private val context: Context) {
         db.collection("shopOrders").document(id).update(mapOf("status" to status.key, "updatedAt" to FieldValue.serverTimestamp())).await()
     }
 
+    /**
+     * Moves [order] to [status] and keeps the product in step:
+     *  - delivered → 2nd hand: marked sold and deleted 1 h later; New: stock goes down by the
+     *    quantity, and at 0 stock the post is marked sold and deleted 1 h later.
+     *  - a delivered order reopened → the scheduled delete is cancelled (and New stock restored).
+     */
+    suspend fun setOrderStatus(order: ShopOrder, status: OrderStatus): Result<Unit> {
+        val r = setOrderStatus(order.id, status)
+        if (r.isFailure || order.productId.isBlank()) return r
+        val wasDelivered = order.status == OrderStatus.DELIVERED
+        when {
+            status == OrderStatus.DELIVERED && !wasDelivered -> runCatching { scheduleProductRemoval(order) }
+            wasDelivered && status != OrderStatus.DELIVERED -> runCatching { cancelProductRemoval(order) }
+        }
+        return r
+    }
+
+    private suspend fun scheduleProductRemoval(order: ShopOrder) {
+        val ref = db.collection("shopProducts").document(order.productId)
+        val snap = ref.get().await()
+        if (!snap.exists()) return
+        val deleteAt = com.google.firebase.Timestamp(java.util.Date(System.currentTimeMillis() + ShopRules.AUTO_DELETE_AFTER_MS))
+        val update = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
+        if (order.kind == ShopKind.USED) {
+            update["status"] = "sold"
+            update["deleteAt"] = deleteAt
+        } else {
+            val left = ((snap.getLong("stock") ?: 0L) - order.quantity).coerceAtLeast(0L)
+            update["stock"] = left
+            if (left == 0L) {
+                update["status"] = "sold"
+                update["deleteAt"] = deleteAt
+            }
+        }
+        ref.update(update).await()
+    }
+
+    private suspend fun cancelProductRemoval(order: ShopOrder) {
+        val ref = db.collection("shopProducts").document(order.productId)
+        val snap = ref.get().await()
+        if (!snap.exists()) return
+        val update = mutableMapOf<String, Any>(
+            "status" to "active",
+            "deleteAt" to FieldValue.delete(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (order.kind == ShopKind.NEW) update["stock"] = ((snap.getLong("stock") ?: 0L) + order.quantity).coerceAtMost(100_000L)
+        ref.update(update).await()
+    }
+
     fun observeConfig(): Flow<ShopConfig> = callbackFlow {
         val reg = db.collection("settings").document("shopConfig").addSnapshotListener { snap, _ ->
             trySend(
@@ -238,6 +318,7 @@ class ShopRepository(private val context: Context) {
         sellerPhone = getString("sellerPhone").orEmpty(),
         sellerBkash = getString("sellerBkash").orEmpty(),
         sellerNagad = getString("sellerNagad").orEmpty(),
+        deleteAtMs = getTimestamp("deleteAt")?.toDate()?.time ?: 0L,
         status = getString("status") ?: "active",
         createdAtMs = getTimestamp("createdAt")?.toDate()?.time ?: System.currentTimeMillis()
     )
