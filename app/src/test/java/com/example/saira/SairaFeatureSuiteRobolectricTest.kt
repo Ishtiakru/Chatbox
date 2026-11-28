@@ -142,22 +142,8 @@ class SairaFeatureSuiteRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onAllNodesWithTag("saira_phone_confirm").assertCountEquals(0)
 
-        // Voice mode dialog: teach voice / on-off switch
-        composeRule.onNodeWithTag("saira_voice_mode_button").performClick()
-        composeRule.waitForIdle()
-        // Default: everyone is heard, no voice training needed; the switch can start right away.
-        composeRule.onAllNodesWithTag("saira_voice_enroll_button").assertCountEquals(0)
-        composeRule.onNodeWithTag("saira_voice_mode_switch").performScrollTo().assertIsEnabled()
-        // "Only my voice" brings the voice training back.
-        composeRule.onNodeWithTag("saira_voice_owner_only_switch").performScrollTo().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("saira_voice_enroll_button").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("saira_voice_owner_only_switch").performScrollTo().performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("saira_voice_mode_switch").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("saira_voice_mode_close").performClick()
-        composeRule.waitForIdle()
-        composeRule.onAllNodesWithTag("saira_voice_mode_dialog").assertCountEquals(0)
+        // The AI voice system was removed — no voice-mode button any more.
+        composeRule.onAllNodesWithTag("saira_voice_mode_button").assertCountEquals(0)
 
         // Switch to Auto-Reply tab
         composeRule.onNodeWithTag("saira_menu_button").performClick()

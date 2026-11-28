@@ -40,7 +40,7 @@ data class PhoneOutcome(
 /**
  * Executes [PhoneCommand]s on the device: phone calls, SMS, WhatsApp / Telegram /
  * Messenger / imo / Viber calls and messages, answering / declining calls, opening apps
- * and turning the screen on / off. Used by both the Saira chat and voice mode.
+ * and turning the screen on / off. Used by the Saira chat.
  */
 object SairaPhoneActions {
     private const val TAG = "SairaPhone"
@@ -71,19 +71,6 @@ object SairaPhoneActions {
             else -> Unit
         }
         return wanted.distinct().filter { isDeclared(context, it) && !granted(context, it) }
-    }
-
-    /** Everything voice mode may need, asked once when the user turns it on. */
-    fun voiceModePermissions(context: Context): List<String> {
-        val list = mutableListOf(
-            Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.READ_CONTACTS,
-            Manifest.permission.CALL_PHONE,
-            Manifest.permission.ANSWER_PHONE_CALLS,
-            Manifest.permission.SEND_SMS
-        )
-        if (Build.VERSION.SDK_INT >= 33) list.add(Manifest.permission.POST_NOTIFICATIONS)
-        return list.filter { isDeclared(context, it) && !granted(context, it) }
     }
 
     // ------------------------------------------------------------------ AI fallback
