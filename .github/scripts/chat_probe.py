@@ -11,8 +11,8 @@ PER_MODEL, MAX_ATTEMPTS, BUDGET, READ_TO = 4, 18, 30.0, 15
 src = open("app/src/main/java/com/example/data/ai/SairaPrompts.kt", encoding="utf-8").read()
 m = re.search(r'val chatSystemInstruction: String = """(.*?)"""', src, re.S)
 SYSTEM = (m.group(1) if m else "You are Saira.").replace("\n|", "\n")
-QUESTIONS = ["Assalamu alaikum, tumi ke?", "Bangladesh er rajdhani kothay?",
-             "amake facebook er link dao", "ekta choto golpo bolo"]
+QUESTIONS = ["amake facebook er link dao", "daraz er website link ta dao", "Bangla gaan shunbo, youtube link dao",
+             "Dhaka Medical College er website?"]
 
 keys = [l.strip() for l in open("/tmp/pool.txt", encoding="utf-8") if l.strip() and not l.startswith("#")]
 keys = list(dict.fromkeys(keys))
@@ -50,7 +50,7 @@ def stream(key, model, q):
         return "NET", time.time() - t0, ttft, type(e).__name__
     if not text:
         return "EMPTY", time.time() - t0, None, ""
-    return "OK", time.time() - t0, ttft, text[:70].replace("\n", " ")
+    return "OK", time.time() - t0, ttft, text[:220].replace("\n", " ")
 
 
 lines = [f"chat-probe keys={len(keys)} system_chars={len(SYSTEM)}"]
