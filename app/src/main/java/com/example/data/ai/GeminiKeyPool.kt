@@ -49,7 +49,9 @@ class GeminiKeyPool(context: Context?) {
         val keys = ensureLoaded()
         val cooling = coolingMap()
         val now = System.currentTimeMillis()
-        KeyRotation.order(keys, cooling, now, cursor.getAndIncrement())
+        val turn = cursor.getAndIncrement()
+        // Every key parked on this device (stale cooldowns): trying them beats a dead Saira.
+        KeyRotation.order(keys, cooling, now, turn).ifEmpty { KeyRotation.order(keys, emptyMap(), now, turn) }
     }
 
     fun markCooling(key: String, durationMs: Long) {
@@ -171,8 +173,11 @@ class GeminiKeyPool(context: Context?) {
         /** Quota (429 / daily-limit) errors: skip the key for a while. */
         const val QUOTA_COOLDOWN_MS = 10 * 60_000L
 
-        /** Invalid / revoked / permission-less keys: park for a day. */
+        /** Invalid / revoked keys: park for a day. */
         const val DEAD_KEY_COOLDOWN_MS = 24 * 60 * 60_000L
+
+        /** 403 permission answers can be temporary (API being enabled, region hiccup): 1 hour. */
+        const val PERMISSION_COOLDOWN_MS = 60 * 60_000L
     }
 }
 

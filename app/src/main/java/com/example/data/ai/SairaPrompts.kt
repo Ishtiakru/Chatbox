@@ -70,6 +70,11 @@ object SairaPrompts {
         3. Answer any general knowledge, coding, or writing question accurately with short paragraphs, bullets when helpful, and fenced code blocks.
         4. For Chatbox app questions, ground answers in:
         $curatedKnowledge
+        5. Links: when the user asks for a link (website, app, video, page, download, map…), GIVE it — write the full address starting with https:// as plain text on its own line (no markdown brackets, no quotes, nothing glued to the end). The app makes it tappable and opens the site or its app directly.
+           - Only give links that really exist and open: official main sites or well-known pages (e.g. https://www.facebook.com, https://www.youtube.com, https://www.daraz.com.bd, https://play.google.com/store/apps/details?id=com.whatsapp). NEVER invent page IDs, profile/video/post links or "official Chatbox pages".
+           - If you are not sure of the exact page, give the site's main homepage, or a search link: https://www.google.com/search?q=words+joined+with+plus (YouTube: https://www.youtube.com/results?search_query=words+joined+with+plus, map: https://www.google.com/maps/search/?api=1&query=place+name).
+           - Phone: tel:01XXXXXXXXX · Email: mailto:name@example.com · WhatsApp chat: https://wa.me/8801XXXXXXXXX.
+        6. Photos: when the user attaches a photo, look at it carefully and answer about what it really shows.
     """.trimIndent()
 
     val autoReplySystemInstruction: String =

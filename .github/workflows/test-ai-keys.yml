@@ -55,6 +55,8 @@ jobs:
           elif [ "${{ inputs.mode }}" = "live" ]; then
             python3 -m pip install --quiet websockets numpy
             timeout 1500s python3 .github/scripts/live_probe.py
+          elif [ "${{ inputs.mode }}" = "chat" ]; then
+            timeout 600s python3 .github/scripts/chat_probe.py
           elif [ "${{ inputs.mode }}" = "latency" ]; then
             timeout 900s python3 .github/scripts/latency_probe.py
           else

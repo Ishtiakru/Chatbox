@@ -4,7 +4,14 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.os.Build
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import com.example.ui.components.SairaRichText
+import com.example.util.AiImagePrep
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -217,6 +224,11 @@ fun SairaAiScreen(
     var isBusy by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var copiedId by remember { mutableStateOf<String?>(null) }
+    // Photos attached to the next message (Saira looks at them with Gemini vision).
+    var pendingImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val sairaImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) pendingImages = (pendingImages + uris).distinct().take(SAIRA_MAX_IMAGES)
+    }
 
     var sessionId by remember {
         mutableStateOf("saira_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}")
@@ -499,10 +511,10 @@ fun SairaAiScreen(
         return false
     }
 
-    fun sendPrompt(rawQuestion: String, skipPhone: Boolean = false) {
+    fun sendPrompt(rawQuestion: String, skipPhone: Boolean = false, images: List<Uri> = emptyList()) {
         // The owner can simply message Saira his API keys — she cuts them out (never shown,
         // never saved, never sent to an AI), tests them and installs them herself.
-        if (isOwner && !isBusy) {
+        if (isOwner && !isBusy && images.isEmpty()) {
             val intake = com.example.agent.KeyIntake.extract(rawQuestion.trim())
             if (intake.keys.isNotEmpty()) {
                 val keyExId = "keys_${System.currentTimeMillis()}"
@@ -524,10 +536,10 @@ fun SairaAiScreen(
                 return
             }
         }
-        val question = rawQuestion.trim()
+        val question = rawQuestion.trim().ifEmpty { if (images.isNotEmpty()) "এই ছবিটা দেখে বলো" else "" }
         if (isBusy || question.isEmpty() || question.length > 2000) return
         restoreDone = true
-        if (!skipPhone && handlePhoneMessage(question)) return
+        if (!skipPhone && images.isEmpty() && handlePhoneMessage(question)) return
 
         if (!isOnline) {
             errorMessage = "অফলাইন · Saira AI-এর সাথে চ্যাট করতে ইন্টারনেট সংযোগ চালু করুন।"
@@ -578,15 +590,39 @@ fun SairaAiScreen(
         )
 
         draft = ""
+        if (images.isNotEmpty()) pendingImages = emptyList()
         isBusy = true
         errorMessage = null
-        exchanges = prevExchanges + AiExchange(id = exId, question = question, answer = "", isStreaming = true)
+        exchanges = prevExchanges + AiExchange(
+            id = exId, question = question, answer = "", isStreaming = true,
+            images = images.map { it.toString() }
+        )
+        val savedQuestion = if (images.isNotEmpty()) "📷 ${images.size}টি ছবি · $question" else question
 
         activeJob = scope.launch {
             val accumulated = StringBuilder()
+            var imageFailure: String? = null
             try {
-                withTimeout(70_000L) {
-                    SairaAiClient.stream(
+                withTimeout(if (images.isNotEmpty()) 90_000L else 70_000L) {
+                    if (images.isNotEmpty()) {
+                        // Saira really LOOKS at the photo(s) (Gemini vision via the key pool).
+                        val prepared = images.mapNotNull { AiImagePrep.fromUri(context, it) }
+                        val reply = if (prepared.isEmpty()) "" else SairaAiClient.completeWithImages(
+                            systemInstruction = SairaPrompts.chatSystemInstructionFor(ownerActive),
+                            history = historyForModel,
+                            prompt = turnPrompt + "\n" + SairaPrompts.visionGuidance,
+                            images = prepared
+                        )
+                        if (reply.isNotBlank()) {
+                            accumulated.append(reply)
+                            exchanges = exchanges.map { item ->
+                                if (item.id == exId) item.copy(answer = reply, isStreaming = true) else item
+                            }
+                        } else {
+                            imageFailure = if (prepared.isEmpty()) "ছবিটা খোলা যায়নি — আরেকবার ছবিটা বেছে নিন।"
+                            else "Saira এই মুহূর্তে ছবিটা দেখতে পারছে না। একটু পরে আবার পাঠান।"
+                        }
+                    } else SairaAiClient.stream(
                         systemInstruction = SairaPrompts.chatSystemInstructionFor(ownerActive),
                         history = historyForModel,
                         prompt = turnPrompt
@@ -615,24 +651,29 @@ fun SairaAiScreen(
                             sessionId = activeSessionId,
                             isNewSession = activeIsNew,
                             title = title,
-                            question = question,
+                            question = savedQuestion,
                             answer = finalAnswer,
                             sequence = prevExchanges.size
                         )
                     }
                     // Always keep a local copy so the chat survives leaving the
                     // Saira tab / closing the app (visible for 12 hours).
-                    onSaveLocalExchange(activeSessionId, title, question, finalAnswer)
+                    onSaveLocalExchange(activeSessionId, title, savedQuestion, finalAnswer)
                 } else {
                     exchanges = exchanges.filterNot { it.id == exId }
-                    if (draft.isEmpty()) draft = question
-                    errorMessage = "Saira এই মুহূর্তে উত্তর দিতে পারছে না। একটু পরে আবার চেষ্টা করুন।"
+                    if (images.isNotEmpty()) {
+                        // Give the photos back so one tap re-sends them.
+                        if (pendingImages.isEmpty()) pendingImages = images
+                        if (draft.isEmpty() && rawQuestion.isNotBlank()) draft = rawQuestion.trim()
+                    } else if (draft.isEmpty()) draft = question
+                    errorMessage = imageFailure ?: "Saira এই মুহূর্তে উত্তর দিতে পারছে না। একটু পরে আবার চেষ্টা করুন।"
                 }
             } catch (e: TimeoutCancellationException) {
                 exchanges = exchanges
                     .filter { it.id != exId || it.answer.isNotEmpty() }
                     .map { it.copy(isStreaming = false) }
                 if (accumulated.isEmpty() && draft.isEmpty()) draft = question
+                if (accumulated.isEmpty() && images.isNotEmpty() && pendingImages.isEmpty()) pendingImages = images
                 errorMessage = "Saira এই মুহূর্তে একটু ধীরগতির। অল্পক্ষণ পর আবার লিখুন।"
             } catch (_: CancellationException) {
                 exchanges = exchanges
@@ -643,6 +684,7 @@ fun SairaAiScreen(
                     .filter { it.id != exId || it.answer.isNotEmpty() }
                     .map { it.copy(isStreaming = false) }
                 if (accumulated.isEmpty() && draft.isEmpty()) draft = question
+                if (accumulated.isEmpty() && images.isNotEmpty() && pendingImages.isEmpty()) pendingImages = images
                 errorMessage = "Saira এখন অনলাইন নেই মনে হচ্ছে। অল্পক্ষণ পর আবার চেষ্টা করুন।"
             } finally {
                 isBusy = false
@@ -948,12 +990,33 @@ fun SairaAiScreen(
                                     ),
                                     modifier = Modifier.widthIn(max = 320.dp)
                                 ) {
-                                    Text(
-                                        text = ex.question,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                                    )
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (ex.images.isNotEmpty()) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                ex.images.forEach { img ->
+                                                    AsyncImage(
+                                                        model = img,
+                                                        contentDescription = "Photo",
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .size(if (ex.images.size == 1) 180.dp else 84.dp)
+                                                            .clip(RoundedCornerShape(14.dp))
+                                                            .background(Color.White.copy(alpha = 0.15f))
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        SelectionContainer {
+                                            Text(
+                                                text = ex.question,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -982,20 +1045,26 @@ fun SairaAiScreen(
                                         border = BorderStroke(1.dp, colors.border),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(
-                                            text = if (ex.answer.isEmpty() && ex.isStreaming) {
-                                                "Thinking…"
-                                            } else {
-                                                ex.answer
-                                            },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (ex.answer.isEmpty() && ex.isStreaming) {
-                                                colors.inkSubtle
-                                            } else {
-                                                colors.ink
-                                            },
-                                            modifier = Modifier.padding(14.dp)
-                                        )
+                                        if (ex.answer.isEmpty() && ex.isStreaming) {
+                                            Text(
+                                                text = if (ex.images.isNotEmpty()) "ছবিটা দেখছি…" else "Thinking…",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.inkSubtle,
+                                                modifier = Modifier.padding(14.dp)
+                                            )
+                                        } else {
+                                            // Long-press to select any part of the answer and copy it;
+                                            // links open the site / its app directly.
+                                            SelectionContainer {
+                                                SairaRichText(
+                                                    text = ex.answer,
+                                                    color = colors.ink,
+                                                    modifier = Modifier
+                                                        .padding(14.dp)
+                                                        .testTag("saira_answer_text")
+                                                )
+                                            }
+                                        }
                                     }
                                     val pend = phonePending
                                     if (pend != null && pend.exId == ex.id) {
@@ -1057,6 +1126,49 @@ fun SairaAiScreen(
                 }
             }
 
+            if (pendingImages.isNotEmpty()) {
+                Surface(color = colors.surface) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp)
+                            .testTag("saira_pending_photos"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        pendingImages.forEach { uri ->
+                            Box(modifier = Modifier.size(64.dp)) {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = "Photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.border)
+                                )
+                                Surface(
+                                    onClick = { pendingImages = pendingImages - uri },
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.6f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(3.dp)
+                                        .size(20.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = Color.White, modifier = Modifier.padding(2.dp))
+                                }
+                            }
+                        }
+                        Text(
+                            text = "${pendingImages.size}/$SAIRA_MAX_IMAGES · ছবি নিয়ে কিছু লিখুন বা সরাসরি পাঠান",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkSubtle
+                        )
+                    }
+                }
+            }
             // Meta AI Floating Gradient Pill Composer
             Surface(color = colors.surface) {
                 Row(
@@ -1066,7 +1178,15 @@ fun SairaAiScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SairaMetaOrb(size = 24.dp, animate = isBusy)
+                    IconButton(
+                        onClick = { sairaImagePicker.launch("image/*") },
+                        enabled = !isBusy && pendingImages.size < SAIRA_MAX_IMAGES,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("saira_add_photo_button")
+                    ) {
+                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "ছবি যোগ করুন", tint = ChatboxPrimary)
+                    }
                     OutlinedTextField(
                         value = draft,
                         onValueChange = { draft = it.take(2000) },
@@ -1103,7 +1223,9 @@ fun SairaAiScreen(
                                         listOf(MetaOrbPurple, MetaOrbIndigo, MetaOrbCyan)
                                     )
                                 )
-                                .clickable(enabled = draft.isNotBlank()) { sendPrompt(draft) }
+                                .clickable(enabled = draft.isNotBlank() || pendingImages.isNotEmpty()) {
+                                    sendPrompt(draft, images = pendingImages)
+                                }
                                 .testTag("saira_send_button"),
                             contentAlignment = Alignment.Center
                         ) {
@@ -2228,3 +2350,5 @@ private fun SairaSectionItem(
             .testTag(tag)
     )
 }
+
+private const val SAIRA_MAX_IMAGES = 3

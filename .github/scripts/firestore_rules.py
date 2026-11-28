@@ -73,13 +73,21 @@ def main() -> None:
     release_name = f"projects/{project}/releases/cloud.firestore/{args.db}"
 
     if args.mode == "diag":
-        url = f"{FS_API}/projects/{project}/databases/{args.db}/documents/aiDiagnostics?pageSize=50"
-        st, body = call(token, "GET", url)
-        if st != 200:
-            fail(f"diag list HTTP {st}: {body}")
-        docs = body.get("documents", [])
-        lines = [f"diag docs={len(docs)}"]
-        for d in sorted(docs, key=lambda x: x.get("updateTime", ""), reverse=True)[:8]:
+        docs, page = [], ""
+        for _ in range(40):
+            url = f"{FS_API}/projects/{project}/databases/{args.db}/documents/aiDiagnostics?pageSize=300" + (f"&pageToken={page}" if page else "")
+            st, body = call(token, "GET", url)
+            if st != 200:
+                fail(f"diag list HTTP {st}: {body}")
+            docs += body.get("documents", [])
+            page = body.get("nextPageToken", "")
+            if not page:
+                break
+        def _f(d, k):
+            return str(next(iter(d.get("fields", {}).get(k, {}).values()), ""))
+        real = [d for d in docs if _f(d, "signedIn") == "True" or _f(d, "appVersion").count(".") >= 3]
+        lines = [f"diag docs={len(docs)} real={len(real)}"]
+        for d in sorted(real or docs, key=lambda x: x.get("updateTime", ""), reverse=True)[:10]:
             f = d.get("fields", {})
             g = lambda k: next(iter(f.get(k, {}).values()), "")
             uid = d["name"].rsplit("/", 1)[-1]

@@ -25,6 +25,11 @@ class AiRouter(
     private val now: () -> Long = System::currentTimeMillis,
     private val cooldownMs: Long = DEFAULT_COOLDOWN_MS,
     private val neverThrow: Boolean = false,
+    /**
+     * false = the primary manages its own per-key / per-model limits (the Gemini key pool), so one
+     * bad minute must NOT park the whole pool for [cooldownMs] — that silenced Saira for minutes.
+     */
+    private val coolPrimary: Boolean = true,
     private val safetyNet: (Throwable?) -> String = {
         AiDiagnostics.report("safetyNet", it)
         AiSafeResponses.forError(it)
@@ -42,7 +47,7 @@ class AiRouter(
         var lastError: Throwable? = null
         var primaryQuotaExhausted = false
 
-        if (!cooldowns.isCooling(primary.id, now())) {
+        if (!primaryCooling()) {
             try {
                 val result = primary.generate(systemInstruction, history, prompt)
                 if (result.isNotBlank()) return result
@@ -51,7 +56,8 @@ class AiRouter(
                 throw e
             } catch (e: AiQuotaExhaustedException) {
                 primaryQuotaExhausted = true
-                markCooldown(primary.id, e)
+                lastError = e
+                if (coolPrimary) markCooldown(primary.id, e)
             } catch (e: Throwable) {
                 lastError = e
                 log("Primary AI provider failed; switching to backup", e)
@@ -103,7 +109,7 @@ class AiRouter(
         var primaryQuotaExhausted = false
         var primaryNonQuotaError: Throwable? = null
 
-        if (!cooldowns.isCooling(primary.id, now())) {
+        if (!primaryCooling()) {
             var emitted = false
             try {
                 primary.stream(systemInstruction, history, prompt).collect { chunk ->
@@ -115,7 +121,8 @@ class AiRouter(
                 throw e
             } catch (e: AiQuotaExhaustedException) {
                 primaryQuotaExhausted = true
-                markCooldown(primary.id, e)
+                primaryNonQuotaError = primaryNonQuotaError ?: e.takeUnless { coolPrimary }
+                if (coolPrimary) markCooldown(primary.id, e)
                 finishedByPrimary = emitted
             } catch (e: Throwable) {
                 primaryNonQuotaError = e
@@ -177,6 +184,8 @@ class AiRouter(
         }
         emit(text)
     }
+
+    private fun primaryCooling(): Boolean = coolPrimary && cooldowns.isCooling(primary.id, now())
 
     fun resetCooldowns() {
         cooldowns.clearAll()
