@@ -730,7 +730,8 @@ service cloud.firestore {
     // New Shopping: only the admin posts. 2nd Hand: any user may post their own item.
     function isValidShopProduct(d) {
       return d.keys().hasOnly(['kind', 'title', 'price', 'oldPrice', 'category', 'description', 'images',
-          'stock', 'condition', 'location', 'sellerUid', 'sellerName', 'sellerPhone', 'status', 'createdAt', 'updatedAt'])
+          'stock', 'condition', 'location', 'sellerUid', 'sellerName', 'sellerPhone', 'sellerBkash', 'sellerNagad',
+          'status', 'createdAt', 'updatedAt'])
         && d.kind in ['new', 'used']
         && d.title is string && d.title.size() > 0 && d.title.size() <= 120
         && d.price is int && d.price > 0 && d.price <= 100000000
@@ -744,6 +745,8 @@ service cloud.firestore {
         && d.sellerUid is string && d.sellerUid.size() <= 128
         && d.sellerName is string && d.sellerName.size() <= 80
         && d.sellerPhone is string && d.sellerPhone.size() <= 15
+        && (!('sellerBkash' in d) || (d.sellerBkash is string && d.sellerBkash.size() <= 15))
+        && (!('sellerNagad' in d) || (d.sellerNagad is string && d.sellerNagad.size() <= 15))
         && d.status in ['active', 'sold'];
     }
 
@@ -783,11 +786,13 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/shopProducts/$(id)).data;
     }
 
-    // Orders go to the admin's Order Box. Price, delivery charge (Dhaka 70 / outside 120) and total
+    // Orders go to the admin's Order Box; 2nd-hand orders also go to that item's seller (the buyer
+    // pays the seller's bKash / Nagad). Price, delivery charge (Dhaka 70 / outside 120) and total
     // are re-checked here so a modified app can't change them.
     match /shopOrders/{orderId} {
       allow get, list: if isSignedIn()
-        && (isSparkAdmin() || resource.data.buyerUid == request.auth.uid);
+        && (isSparkAdmin() || resource.data.buyerUid == request.auth.uid
+          || resource.data.sellerUid == request.auth.uid);
       allow create: if isSignedIn()
         && incoming().keys().hasOnly(['productId', 'productTitle', 'productImage', 'kind', 'unitPrice', 'quantity',
             'deliveryArea', 'deliveryCharge', 'total', 'customerName', 'customerPhone', 'address', 'note',
@@ -801,6 +806,7 @@ service cloud.firestore {
         && shopProductAt(incoming().productId).stock > 0
         && incoming().unitPrice == shopProductAt(incoming().productId).price
         && incoming().kind == shopProductAt(incoming().productId).kind
+        && incoming().sellerUid == shopProductAt(incoming().productId).sellerUid
         && incoming().quantity is int && incoming().quantity >= 1 && incoming().quantity <= 20
         && incoming().deliveryArea in ['inside', 'outside']
         && incoming().deliveryCharge == (incoming().deliveryArea == 'inside' ? 70 : 120)
@@ -822,6 +828,7 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
         && incoming().status in ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled']
         && (isSparkAdmin()
+          || (existing().kind == 'used' && existing().sellerUid == request.auth.uid)
           || (existing().buyerUid == request.auth.uid && existing().status == 'pending' && incoming().status == 'cancelled'));
       allow delete: if false;
     }

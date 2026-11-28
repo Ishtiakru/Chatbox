@@ -336,18 +336,22 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
             }
         }
 
-        // Shop: the admin gets a notification for every new order and a red count on the Shop tab.
+        // Shop: the admin gets a notification for every new order and a red count on the Shop tab;
+        // a 2nd-hand seller gets the same for orders on their own items.
         val shopAlertRepo = remember { ShopRepository(callPermContext.applicationContext) }
         var shopPendingCount by remember { mutableStateOf(0) }
         LaunchedEffect(isAdmin, uid) {
-            if (!isAdmin || uid.isBlank()) {
+            if (uid.isBlank()) {
                 shopPendingCount = 0
                 return@LaunchedEffect
             }
             val seen = HashSet<String>()
             var primed = false
-            shopAlertRepo.observeOrders().collect { result ->
-                val orders = result.getOrNull() ?: return@collect
+            val source = if (isAdmin) shopAlertRepo.observeOrders() else shopAlertRepo.observeOrders(sellerUid = uid)
+            source.collect { result ->
+                val orders = result.getOrNull()
+                    ?.let { all -> if (isAdmin) all else all.filter { it.kind == com.example.data.model.ShopKind.USED } }
+                    ?: return@collect
                 shopPendingCount = orders.count { it.status == OrderStatus.PENDING }
                 if (primed) {
                     orders.filter { it.status == OrderStatus.PENDING && it.id !in seen }.forEach { o ->

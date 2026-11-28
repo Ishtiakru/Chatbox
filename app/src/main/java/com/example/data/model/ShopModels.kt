@@ -32,6 +32,9 @@ data class ShopProduct(
     val sellerUid: String = "",
     val sellerName: String = "",
     val sellerPhone: String = "",
+    /** 2nd hand: the seller's own bKash / Nagad numbers — buyers pay the seller, not the admin. */
+    val sellerBkash: String = "",
+    val sellerNagad: String = "",
     /** "active" | "sold" */
     val status: String = "active",
     val createdAtMs: Long = 0L
@@ -137,6 +140,32 @@ object ShopRules {
     fun subtotal(unitPrice: Long, qty: Long): Long = unitPrice * qty.coerceIn(1L, MAX_QTY)
 
     fun total(unitPrice: Long, qty: Long, area: DeliveryArea): Long = subtotal(unitPrice, qty) + area.charge
+
+    /**
+     * Where a buyer sends bKash / Nagad money: the seller's own numbers for 2nd-hand items,
+     * the admin's numbers (Shop settings) for New Shopping.
+     */
+    fun payNumber(product: ShopProduct, config: ShopConfig, method: PaymentMethod): String = when (method) {
+        PaymentMethod.COD -> ""
+        PaymentMethod.BKASH -> if (product.kind == ShopKind.USED) product.sellerBkash else config.bkashNumber
+        PaymentMethod.NAGAD -> if (product.kind == ShopKind.USED) product.sellerNagad else config.nagadNumber
+    }
+
+    /** Payment options a buyer can pick for [product] (COD always; bKash / Nagad only with a number). */
+    fun paymentOptions(product: ShopProduct, config: ShopConfig): List<PaymentMethod> =
+        PaymentMethod.entries.filter { it == PaymentMethod.COD || payNumber(product, config, it).isNotBlank() }
+
+    /** Sell form check for the seller's bKash / Nagad numbers (2nd hand): null = OK. */
+    fun validateSellerPayNumbers(bkash: String, nagad: String): String? {
+        val b = bkash.trim()
+        val n = nagad.trim()
+        return when {
+            b.isEmpty() && n.isEmpty() -> "আপনার bKash বা Nagad নম্বর দিন (ক্রেতা এই নম্বরে টাকা পাঠাবে)"
+            b.isNotEmpty() && normalizePhone(b) == null -> "bKash নম্বর সঠিক নয় (01XXXXXXXXX)"
+            n.isNotEmpty() && normalizePhone(n) == null -> "Nagad নম্বর সঠিক নয় (01XXXXXXXXX)"
+            else -> null
+        }
+    }
 
     fun taka(amount: Long): String = "৳" + String.format(java.util.Locale.US, "%,d", amount)
 

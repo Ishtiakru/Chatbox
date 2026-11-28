@@ -3,6 +3,7 @@ package com.example.data
 import com.example.data.model.DeliveryArea
 import com.example.data.model.OrderStatus
 import com.example.data.model.PaymentMethod
+import com.example.data.model.ShopConfig
 import com.example.data.model.ShopCategories
 import com.example.data.model.ShopKind
 import com.example.data.model.ShopProduct
@@ -81,5 +82,27 @@ class ShopRulesTest {
         assertEquals(ShopCategories.ALL.size, ShopCategories.EMOJI.size)
         assertTrue(ShopCategories.ALL.all { it.length <= 40 })
         assertEquals("ভালো", ShopCategories.conditionLabel("good"))
+    }
+
+    @Test
+    fun secondHandBuyersPayTheSellerNotTheAdmin() {
+        val admin = ShopConfig(bkashNumber = "01711111111", nagadNumber = "01811111111")
+        val used = ShopProduct(kind = ShopKind.USED, sellerBkash = "01922222222")
+        val newItem = ShopProduct(kind = ShopKind.NEW)
+        assertEquals("01922222222", ShopRules.payNumber(used, admin, PaymentMethod.BKASH))
+        assertEquals("", ShopRules.payNumber(used, admin, PaymentMethod.NAGAD))
+        assertEquals("01711111111", ShopRules.payNumber(newItem, admin, PaymentMethod.BKASH))
+        assertEquals(listOf(PaymentMethod.BKASH, PaymentMethod.COD), ShopRules.paymentOptions(used, admin))
+        assertEquals(PaymentMethod.entries.toList(), ShopRules.paymentOptions(newItem, admin))
+        assertEquals(listOf(PaymentMethod.COD), ShopRules.paymentOptions(ShopProduct(kind = ShopKind.USED), admin))
+    }
+
+    @Test
+    fun sellerMustGiveABkashOrNagadNumber() {
+        assertTrue(ShopRules.validateSellerPayNumbers("", "") != null)
+        assertNull(ShopRules.validateSellerPayNumbers("01712345678", ""))
+        assertNull(ShopRules.validateSellerPayNumbers("", "+8801812345678"))
+        assertTrue(ShopRules.validateSellerPayNumbers("123", "") != null)
+        assertTrue(ShopRules.validateSellerPayNumbers("01712345678", "999") != null)
     }
 }
