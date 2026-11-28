@@ -249,6 +249,15 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         .flatMapLatest { user -> if (user != null) sparkAdminRepo.observePublicWelcome() else flowOf("") }
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
 
+    /** Admin's Time Capsule text once it has opened (shown on everyone's home screen for 48 h). */
+    val openTimeCapsule: StateFlow<String> = currentUser
+        .flatMapLatest { user ->
+            if (user == null) flowOf("")
+            else combine(sparkAdminRepo.observeTimeCapsule(), presenceClock) { c, now -> if (c.isOpen(now)) c.text.trim() else "" }
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
     val appearance: StateFlow<SparkAppearance> = currentUser
         .flatMapLatest { user ->
             if (user != null) sparkAdminRepo.observeSparkAppearance() else flowOf(SparkAppearance())

@@ -120,6 +120,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
     val appearance by viewModel.appearance.collectAsState()
     val dynamicConfig by viewModel.dynamicConfig.collectAsState()
     val publicWelcome by viewModel.publicWelcome.collectAsState()
+    val openTimeCapsule by viewModel.openTimeCapsule.collectAsState()
     val appUpdate by viewModel.appUpdate.collectAsState()
     val adminAppUpdate by viewModel.adminAppUpdate.collectAsState()
     val isAdmin by viewModel.isAdmin.collectAsState()
@@ -344,6 +345,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                 globalQuickReaction = quickReaction,
                                 backupPinHint = chatboxBackupPin,
                                 publicWelcomeBanner = publicWelcome,
+                                timeCapsuleText = openTimeCapsule,
                                 isOnline = isOnline,
                                 appUpdateActive = appUpdate.active,
                                 ownShortId = ownProfile?.shortId?.ifBlank { null } ?: localUserProfile.shortId,

@@ -118,7 +118,7 @@ fun AdminScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var adminTab by remember { mutableStateOf("dashboard") } // "dashboard" | "qeCoder"
+    var adminTab by remember { mutableStateOf("cosmos") } // "cosmos" | "dashboard" | "qeCoder"
     var status by remember { mutableStateOf(AdminAuthStatus.CHECKING) }
     var statusError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -382,7 +382,7 @@ fun AdminScreen(
                     Button(onClick = { runAccessCheck() }) { Text("Retry check") }
                 }
                 AdminAuthStatus.OWNER, AdminAuthStatus.DELEGATE -> {
-                    // Simple 2-tab Admin bar: Dashboard & QE Coder
+                    // 3-tab Admin bar: Cosmos (live universe) · Dashboard · QE Coder
                     Surface(
                         color = colors.surface,
                         shape = RoundedCornerShape(16.dp),
@@ -393,61 +393,65 @@ fun AdminScreen(
                             modifier = Modifier.padding(4.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Surface(
-                                onClick = { adminTab = "dashboard" },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (adminTab == "dashboard") ChatboxSoftLavender else Color.Transparent,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("admin_tab_dashboard")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
+                            listOf(
+                                Triple("cosmos", "Cosmos", Icons.Rounded.AutoAwesome),
+                                Triple("dashboard", "Dashboard", Icons.Rounded.Dashboard),
+                                Triple("qeCoder", "QE Coder", Icons.Rounded.FolderZip)
+                            ).forEach { (key, label, icon) ->
+                                val sel = adminTab == key
+                                Surface(
+                                    onClick = { adminTab = key },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (sel) ChatboxSoftLavender else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag(
+                                            when (key) {
+                                                "dashboard" -> "admin_tab_dashboard"
+                                                "qeCoder" -> "admin_tab_qe_coder"
+                                                else -> "admin_tab_cosmos"
+                                            }
+                                        )
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Dashboard,
-                                        contentDescription = null,
-                                        tint = if (adminTab == "dashboard") ChatboxPrimary else colors.inkMuted,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "Dashboard",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (adminTab == "dashboard") ChatboxPrimary else colors.inkMuted
-                                    )
-                                }
-                            }
-                            Surface(
-                                onClick = { adminTab = "qeCoder" },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (adminTab == "qeCoder") ChatboxSoftLavender else Color.Transparent,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("admin_tab_qe_coder")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.FolderZip,
-                                        contentDescription = null,
-                                        tint = if (adminTab == "qeCoder") ChatboxPrimary else colors.inkMuted,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "QE Coder",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (adminTab == "qeCoder") ChatboxPrimary else colors.inkMuted
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            icon,
+                                            contentDescription = null,
+                                            tint = if (sel) ChatboxPrimary else colors.inkMuted,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (sel) ChatboxPrimary else colors.inkMuted,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
+
+                    if (adminTab == "cosmos") {
+                        AdminCosmosTab(
+                            currentUserId = currentUserId,
+                            adminName = currentUserEmail?.takeUnless { it.endsWith("@phone.chatbox.app") }
+                                ?.substringBefore('@').orEmpty(),
+                            isOnline = isOnline,
+                            busy = busy,
+                            appearance = appearance,
+                            welcomeBanner = welcomeBanner,
+                            dynamicConfig = dynamicConfig,
+                            sparkAdminRepo = sparkAdminRepo,
+                            adminWrite = { block -> executeAdminWrite(block) },
+                            onBusy = { busy = it },
+                            onFeedback = { msg, err -> feedback = msg to err }
+                        )
                     }
 
                     if (adminTab == "dashboard") {
@@ -821,7 +825,7 @@ fun AdminScreen(
                                 }
                             }
                         }
-                    } else {
+                    } else if (adminTab == "qeCoder") {
                         // QE Coder Tab: Single Latest ZIP Release Vault + Green Update Publisher
                         Card(
                             shape = RoundedCornerShape(20.dp),

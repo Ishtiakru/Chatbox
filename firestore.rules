@@ -340,7 +340,8 @@ service cloud.firestore {
 
     match /profiles/{uid} {
       allow get: if isSignedIn() && isValidId(uid);
-      allow list: if false;
+      // Admin "Cosmos" view: only admins may list every public profile (name, photo, presence).
+      allow list: if isSparkAdmin();
       allow create: if isSignedIn()
         && isValidId(uid)
         && request.auth.uid == uid
@@ -708,6 +709,20 @@ service cloud.firestore {
         && incoming().keyCount is int
         && incoming().signedIn is bool
         && incoming().appVersion is string && incoming().appVersion.size() <= 40
+        && incoming().updatedAt == request.time;
+    }
+
+    // Admin Time Capsule: a sealed message that opens for every user at revealAt.
+    match /settings/sparkCapsule {
+      allow get: if isSignedIn();
+      allow list, delete: if false;
+      allow create, update: if isSparkAdmin()
+        && recentlyAuthenticated()
+        && incoming().keys().hasAll(['text', 'revealAt', 'updatedBy', 'updatedAt'])
+        && incoming().keys().hasOnly(['text', 'revealAt', 'updatedBy', 'updatedAt'])
+        && incoming().text is string && incoming().text.size() <= 280
+        && incoming().revealAt is timestamp
+        && incoming().updatedBy == request.auth.uid
         && incoming().updatedAt == request.time;
     }
 
