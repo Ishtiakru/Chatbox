@@ -26,6 +26,14 @@ class MainActivity : ComponentActivity() {
         configureAppCheck(this, intent)
         enableEdgeToEdge()
 
+        // Pictures saved in the Firestore media store (https://media.chatbox.app/…) load through Coil.
+        coil.Coil.setImageLoader(
+            coil.ImageLoader.Builder(applicationContext)
+                .components { add(com.example.util.FirestoreMedia.CoilFetcher.Factory()) }
+                .crossfade(true)
+                .build()
+        )
+
         // Android 13+: message/call notifications need the runtime POST_NOTIFICATIONS grant.
         // Platform requestPermissions() instead of registerForActivityResult(): the latter
         // trips lint's InvalidFragmentVersionForActivityResult (fatal for lintVitalRelease)

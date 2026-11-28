@@ -29,6 +29,8 @@ object AiImagePrep {
     suspend fun fromPath(context: Context, path: String): AiImage? = withContext(Dispatchers.IO) {
         runCatching {
             when {
+                FirestoreMedia.isMediaUrl(path) ->
+                    FirestoreMedia.localFile(context, path)?.readBytes()?.let { fromBytes(it) }
                 path.startsWith("https://") || path.startsWith("http://") -> download(path)?.let { fromBytes(it) }
                 path.startsWith("content://") || path.startsWith("file://") ->
                     context.contentResolver.openInputStream(Uri.parse(path))?.use { it.readBytes() }?.let { fromBytes(it) }

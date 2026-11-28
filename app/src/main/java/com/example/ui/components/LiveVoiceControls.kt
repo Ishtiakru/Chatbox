@@ -166,6 +166,16 @@ fun VoiceNoteBubblePlayer(
     var isPlaying by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    val appCtx = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    // Voice notes kept in the Firestore media store are read into a cached file first.
+    val playableUrl by androidx.compose.runtime.produceState<String?>(
+        initialValue = if (com.example.util.FirestoreMedia.isMediaUrl(audioUrl)) null else audioUrl,
+        audioUrl
+    ) {
+        if (com.example.util.FirestoreMedia.isMediaUrl(audioUrl)) {
+            value = com.example.util.FirestoreMedia.localFile(appCtx, audioUrl)?.absolutePath
+        }
+    }
 
     DisposableEffect(audioUrl) {
         onDispose {
@@ -204,10 +214,11 @@ fun VoiceNoteBubblePlayer(
                             isPlaying = true
                         }
                     } else {
+                        val source = playableUrl ?: return@Surface
                         val mp = MediaPlayer()
                         mediaPlayer = mp
                         runCatching {
-                            mp.setDataSource(audioUrl)
+                            mp.setDataSource(source)
                             mp.setOnPreparedListener { prepared ->
                                 prepared.start()
                                 isPlaying = true

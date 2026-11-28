@@ -221,6 +221,14 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     val chatboxBlockedThreads: StateFlow<Set<String>> = prefs.chatboxBlockedThreads
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
+    /** Long-press → Archive (WhatsApp-style "Archived" list). */
+    val chatboxArchivedThreads: StateFlow<Set<String>> = prefs.chatboxArchivedThreads
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    /** Long-press → Delete chat: thread id → delete time. */
+    val chatboxDeletedAt: StateFlow<Map<String, Long>> = prefs.chatboxDeletedAt
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
     val chatboxCallLogs: StateFlow<List<ChatboxCallEntry>> = prefs.chatboxCallLogs
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -495,22 +503,41 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
             liveChatRepo.ensureOwnProfile(user.uid, user.displayName)
                 .onSuccess { profile ->
                     _ownProfile.value = profile
-                    // Photo set before photos were shared (only on this phone) → publish it now.
-                    if (profile.photoUrl.isBlank()) {
+                    // Photo only on this phone (never shared, or shared via catbox, which no longer
+                    // works) → publish it to the Firestore media store so everyone sees it.
+                    if (!com.example.util.FirestoreMedia.isMediaUrl(profile.photoUrl)) {
                         val local = prefs.observeUserAvatarPath(user.uid).first()
-                        if (!local.isNullOrBlank() && File(local).exists()) publishOwnAvatar(user.uid, local)
+                        if (!local.isNullOrBlank() && File(local).exists()) {
+                            publishOwnAvatar(user.uid, local, tellUser = false)
+                        }
                     }
                 }
         }
     }
 
     /** Uploads the profile photo and puts its link on the public profile so everyone sees it. */
-    private suspend fun publishOwnAvatar(uid: String, path: String) {
-        val url = com.example.util.MediaHost.upload(File(path))
-            .onFailure { Log.w(LIVE_TAG, "avatar upload failed", it) }
-            .getOrNull() ?: return
-        liveChatRepo.setOwnPhotoUrl(uid, url).onSuccess {
-            _ownProfile.value = _ownProfile.value?.copy(photoUrl = url)
+    private suspend fun publishOwnAvatar(uid: String, path: String, tellUser: Boolean = true) {
+        val app = getApplication<Application>()
+        var lastError: Throwable? = null
+        repeat(3) { attempt ->
+            if (attempt > 0) delay(2_000L * attempt)
+            val bytes = withContext(Dispatchers.IO) { runCatching { File(path).readBytes() }.getOrNull() }
+                ?: return
+            val url = com.example.util.MediaHost.uploadImageBytes(app, bytes)
+                .onFailure { lastError = it; Log.w(LIVE_TAG, "avatar upload failed", it) }
+                .getOrNull()
+            if (url != null) {
+                val saved = liveChatRepo.setOwnPhotoUrl(uid, url)
+                    .onFailure { lastError = it; Log.w(LIVE_TAG, "avatar link save failed", it) }
+                if (saved.isSuccess) {
+                    _ownProfile.value = _ownProfile.value?.copy(photoUrl = url)
+                    if (tellUser) showUserNotice("প্রোফাইল ছবি সবার জন্য আপডেট হয়েছে ✅")
+                    return
+                }
+            }
+        }
+        if (tellUser) {
+            showUserNotice("প্রোফাইল ছবি অন্যদের কাছে পাঠানো যায়নি (${lastError?.message?.take(80) ?: "নেটওয়ার্ক"}). অ্যাপ আবার খুললে চেষ্টা করবে।")
         }
     }
 
@@ -2097,6 +2124,27 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         return newId
     }
 
+    fun setThreadArchived(threadId: String, archived: Boolean) {
+        viewModelScope.launch { prefs.setChatboxThreadArchived(threadId, archived) }
+    }
+
+    /**
+     * WhatsApp "Delete chat" (for me): removes this chat's messages from this phone and hides it
+     * from the list. Older messages are not synced back; a newer message brings the chat back.
+     */
+    fun deleteChat(threadId: String) {
+        viewModelScope.launch {
+            prefs.setChatboxDeletedAt(threadId, System.currentTimeMillis())
+            chatboxMessagesMutex.withLock {
+                val map = prefs.chatboxMessages.first()
+                if (threadId in map) prefs.saveChatboxMessages(map - threadId)
+            }
+            prefs.setChatboxThreadArchived(threadId, false)
+            updateThread(threadId) { it.copy(unreadCount = 0) }
+            if (_activeThreadId.value == threadId) _activeThreadId.value = null
+        }
+    }
+
     fun markThreadUnread(threadId: String, unread: Boolean) {
         updateThread(threadId) { it.copy(unreadCount = if (unread) max(1, it.unreadCount) else 0) }
     }
@@ -2841,12 +2889,15 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         var freshIncoming: ChatboxMessage? = null
         var notifyText: String? = null
         val freshCutoff = System.currentTimeMillis() - LIVE_AUTO_REPLY_FRESH_MS
+        // "Delete chat": messages from before the delete never come back.
+        val deletedAt = prefs.chatboxDeletedAt.first()[thread.id] ?: 0L
         chatboxMessagesMutex.withLock {
             val map = prefs.chatboxMessages.first().toMutableMap()
             val current = map[thread.id].orEmpty()
             val known = current.mapTo(HashSet()) { it.id }
             val additions = items
                 .filter { it.id.isNotBlank() && "live_${it.id}" !in known }
+                .filter { deletedAt == 0L || (it.sentAt?.toDate()?.time ?: Long.MAX_VALUE) > deletedAt }
                 .mapNotNull { m ->
                     // Hidden call control messages are never chat.
                     if (m.body.startsWith(CALL_SIG_PREFIX)) return@mapNotNull null

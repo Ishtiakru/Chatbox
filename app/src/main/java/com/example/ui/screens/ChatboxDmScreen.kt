@@ -56,6 +56,14 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material.icons.rounded.MarkChatRead
+import androidx.compose.material.icons.rounded.MarkChatUnread
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -150,7 +158,8 @@ private val STICKER_EMOJIS = listOf("👍", "❤️", "😂", "😮", "😢", "�
 private enum class InboxFilter(val label: String) {
     ALL("All"),
     UNREAD("Unread"),
-    GROUPS("Groups")
+    GROUPS("Groups"),
+    ARCHIVED("Archived")
 }
 
 @Composable
@@ -195,7 +204,11 @@ fun ChatboxDmScreen(
     onRequestLogin: () -> Unit = {},
     sairaOffThreadIds: Set<String> = emptySet(),
     onSetThreadSaira: (threadId: String, enabled: Boolean) -> Unit = { _, _ -> },
-    onMarkThreadSeen: (threadId: String) -> Unit = {}
+    onMarkThreadSeen: (threadId: String) -> Unit = {},
+    archivedThreadIds: Set<String> = emptySet(),
+    deletedChatAt: Map<String, Long> = emptyMap(),
+    onSetThreadArchived: (threadId: String, archived: Boolean) -> Unit = { _, _ -> },
+    onDeleteChat: (threadId: String) -> Unit = {}
 ) {
     val selectedThread = remember(threads, activeThreadId) {
         threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
@@ -211,13 +224,17 @@ fun ChatboxDmScreen(
     var showRestorePinDialog by remember { mutableStateOf(false) }
     var openThreadSearchSignal by remember { mutableIntStateOf(0) }
 
-    val filteredThreads = remember(threads, searchQuery, inboxFilter, messagesByThread, peerNicknames) {
+    val filteredThreads = remember(threads, searchQuery, inboxFilter, messagesByThread, peerNicknames, archivedThreadIds, deletedChatAt) {
         val q = searchQuery.trim().lowercase()
         threads.filter { thread ->
+            // Deleted chats stay hidden until a newer message arrives.
+            if (thread.id in deletedChatAt && messagesByThread[thread.id].isNullOrEmpty()) return@filter false
+            val archived = thread.id in archivedThreadIds
             val matchesFilter = when (inboxFilter) {
-                InboxFilter.ALL -> true
-                InboxFilter.UNREAD -> thread.unreadCount > 0
-                InboxFilter.GROUPS -> thread.isGroup
+                InboxFilter.ALL -> !archived || q.isNotEmpty()
+                InboxFilter.UNREAD -> !archived && thread.unreadCount > 0
+                InboxFilter.GROUPS -> !archived && thread.isGroup
+                InboxFilter.ARCHIVED -> archived
             }
             if (!matchesFilter) return@filter false
             if (q.isEmpty()) return@filter true
@@ -325,7 +342,12 @@ fun ChatboxDmScreen(
                         onCreateDirectThread = onCreateDirectThread,
                         onSearchPeer = onSearchPeer,
                         onOpenPeer = onOpenPeer,
-                        onRequestLogin = onRequestLogin
+                        onRequestLogin = onRequestLogin,
+                        archivedThreadIds = archivedThreadIds,
+                        onMarkThreadUnread = onMarkThreadUnread,
+                        onToggleMute = onToggleMute,
+                        onSetThreadArchived = onSetThreadArchived,
+                        onDeleteChat = onDeleteChat
                     )
                     HorizontalDivider(modifier = Modifier.width(1.dp).fillMaxHeight(), color = DmHairlineBorder)
                     if (selectedThread != null) {
@@ -390,7 +412,12 @@ fun ChatboxDmScreen(
                         onCreateDirectThread = onCreateDirectThread,
                         onSearchPeer = onSearchPeer,
                         onOpenPeer = onOpenPeer,
-                        onRequestLogin = onRequestLogin
+                        onRequestLogin = onRequestLogin,
+                        archivedThreadIds = archivedThreadIds,
+                        onMarkThreadUnread = onMarkThreadUnread,
+                        onToggleMute = onToggleMute,
+                        onSetThreadArchived = onSetThreadArchived,
+                        onDeleteChat = onDeleteChat
                     )
                 } else {
                     ChatboxThreadPane(
@@ -650,6 +677,7 @@ fun ChatboxDmScreen(
 
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ChatboxInboxPane(
     modifier: Modifier,
@@ -675,9 +703,16 @@ private fun ChatboxInboxPane(
     onCreateDirectThread: (name: String, identifier: String) -> String,
     onSearchPeer: suspend (String) -> PeerSearchState = { PeerSearchState.Idle },
     onOpenPeer: (UserProfile) -> String = { "" },
-    onRequestLogin: () -> Unit = {}
+    onRequestLogin: () -> Unit = {},
+    archivedThreadIds: Set<String> = emptySet(),
+    onMarkThreadUnread: (threadId: String, unread: Boolean) -> Unit = { _, _ -> },
+    onToggleMute: (threadId: String, muted: Boolean) -> Unit = { _, _ -> },
+    onSetThreadArchived: (threadId: String, archived: Boolean) -> Unit = { _, _ -> },
+    onDeleteChat: (threadId: String) -> Unit = {}
 ) {
     val colors = LocalChatboxColors.current
+    var actionThread by remember { mutableStateOf<ChatboxThread?>(null) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val activeContacts = remember(threads, blockedThreadIds) {
         threads.filter { !it.isGroup && it.online && it.id !in blockedThreadIds }
     }
@@ -817,6 +852,8 @@ private fun ChatboxInboxPane(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     InboxFilter.entries.forEach { filter ->
+                        // "Archived" only shows once something is archived.
+                        if (filter == InboxFilter.ARCHIVED && archivedThreadIds.isEmpty() && activeFilter != filter) return@forEach
                         val selected = filter == activeFilter
                         FilterChip(
                             selected = selected,
@@ -960,7 +997,14 @@ private fun ChatboxInboxPane(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (isSelected) DmLavenderSoft.copy(alpha = 0.7f) else Color.Transparent)
-                            .clickable { onSelectThread(thread.id) }
+                            .combinedClickable(
+                                onClick = { onSelectThread(thread.id) },
+                                onLongClick = {
+                                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                    actionThread = thread
+                                },
+                                onLongClickLabel = "Chat options"
+                            )
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                             .testTag("chatbox_thread_${thread.id}"),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1053,6 +1097,121 @@ private fun ChatboxInboxPane(
                 }
             }
         }
+    }
+    actionThread?.let { t ->
+        val shownName = peerNicknames[t.id]?.takeIf { it.isNotBlank() } ?: t.name
+        ChatThreadActionsSheet(
+            name = shownName,
+            photoUrl = t.photoUrl,
+            isArchived = t.id in archivedThreadIds,
+            isUnread = t.unreadCount > 0,
+            isMuted = t.id in mutedThreadIds,
+            onDismiss = { actionThread = null },
+            onArchive = { onSetThreadArchived(t.id, t.id !in archivedThreadIds) },
+            onToggleRead = { onMarkThreadUnread(t.id, t.unreadCount <= 0) },
+            onToggleMute = { onToggleMute(t.id, t.id !in mutedThreadIds) },
+            onDelete = { onDeleteChat(t.id) }
+        )
+    }
+}
+
+/** WhatsApp / Messenger-style long-press menu for one chat in the list. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatThreadActionsSheet(
+    name: String,
+    photoUrl: String,
+    isArchived: Boolean,
+    isUnread: Boolean,
+    isMuted: Boolean,
+    onDismiss: () -> Unit,
+    onArchive: () -> Unit,
+    onToggleRead: () -> Unit,
+    onToggleMute: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var confirmDelete by remember { mutableStateOf(false) }
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color.White
+    ) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 24.dp).testTag("chat_actions_sheet")) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+            ) {
+                MessengerAvatar(label = name, size = 44.dp, photoUrl = photoUrl)
+                Text(
+                    text = name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = DmInkDark,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            HorizontalDivider(color = DmHairlineBorder, modifier = Modifier.padding(vertical = 6.dp))
+            ChatActionRow(
+                icon = if (isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                label = if (isArchived) "আর্কাইভ থেকে বের করুন" else "আর্কাইভ করুন",
+                tag = "chat_action_archive"
+            ) { onArchive(); onDismiss() }
+            ChatActionRow(
+                icon = if (isUnread) Icons.Rounded.MarkChatRead else Icons.Rounded.MarkChatUnread,
+                label = if (isUnread) "পড়া হয়েছে হিসেবে মার্ক করুন" else "না-পড়া হিসেবে মার্ক করুন",
+                tag = "chat_action_mark"
+            ) { onToggleRead(); onDismiss() }
+            ChatActionRow(
+                icon = if (isMuted) Icons.Rounded.Notifications else Icons.Rounded.NotificationsOff,
+                label = if (isMuted) "নোটিফিকেশন চালু করুন" else "মিউট করুন",
+                tag = "chat_action_mute"
+            ) { onToggleMute(); onDismiss() }
+            ChatActionRow(
+                icon = Icons.Rounded.DeleteOutline,
+                label = "চ্যাট ডিলিট করুন",
+                tag = "chat_action_delete",
+                tint = Color(0xFFE53935)
+            ) { confirmDelete = true }
+        }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("এই চ্যাট ডিলিট করবেন?") },
+            text = { Text("\"$name\"-এর সাথে সব মেসেজ এই ফোন থেকে মুছে যাবে। নতুন মেসেজ এলে চ্যাটটা আবার দেখা যাবে।") },
+            confirmButton = {
+                TextButton(
+                    onClick = { confirmDelete = false; onDelete(); onDismiss() },
+                    modifier = Modifier.testTag("chat_action_delete_confirm")
+                ) { Text("ডিলিট", color = Color(0xFFE53935), fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("বাতিল") } }
+        )
+    }
+}
+
+@Composable
+private fun ChatActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tag: String,
+    tint: Color = DmInkDark,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 14.dp)
+            .testTag(tag)
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
     }
 }
 

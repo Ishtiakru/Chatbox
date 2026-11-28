@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
@@ -804,7 +805,7 @@ private fun CheckoutScreen(
     val total = ShopRules.total(product.price, qty, area)
     val maxQty = if (product.kind == ShopKind.NEW) minOf(ShopRules.MAX_QTY, product.stock.coerceAtLeast(1L)) else 1L
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().imePadding()) {
         ShopTopBar("অর্ডার ফর্ম", color, onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Section {
@@ -989,7 +990,7 @@ private fun SellForm(
         newImages.addAll(uris.take(room.coerceAtLeast(0)))
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().imePadding()) {
         ShopTopBar(if (editing != null) "পণ্য এডিট" else if (kind == ShopKind.NEW) "নতুন পণ্য যোগ করুন" else "আপনার জিনিস বিক্রি করুন", color, onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Section(title = "ছবি (সর্বোচ্চ ${ShopRules.MAX_IMAGES}টি)") {
@@ -1310,7 +1311,7 @@ private fun ShopSettingsScreen(config: ShopConfig, uid: String, repo: ShopReposi
     var nagad by remember(config) { mutableStateOf(config.nagadNumber) }
     var banner by remember(config) { mutableStateOf(config.bannerText) }
     var msg by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().imePadding()) {
         ShopTopBar("শপ সেটিং", ShopOrange, onBack)
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Section(title = "পেমেন্ট নম্বর (কাস্টমার এই নম্বরে টাকা পাঠাবে)") {

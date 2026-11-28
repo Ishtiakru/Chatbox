@@ -52,6 +52,8 @@ class AppPreferencesRepository(private val context: Context) {
     private val chatboxBlockedThreadsKey = stringPreferencesKey("chatbox_blocked_threads_v1")
     private val chatboxCallLogsKey = stringPreferencesKey("chatbox_call_logs_v1")
     private val chatboxFavoriteThreadsKey = stringPreferencesKey("chatbox_favorite_threads_v1")
+    private val chatboxArchivedThreadsKey = stringPreferencesKey("chatbox_archived_threads_v1")
+    private val chatboxDeletedAtKey = stringPreferencesKey("chatbox_deleted_at_v1")
     private val chatboxScheduledCallsKey = stringPreferencesKey("chatbox_scheduled_calls_v1")
     private val chatboxReportsKey = stringPreferencesKey("chatbox_reports_v1")
     private val localUserProfileKey = stringPreferencesKey("local_user_profile_v1")
@@ -494,6 +496,45 @@ class AppPreferencesRepository(private val context: Context) {
     suspend fun clearChatboxCallLogs() {
         context.appDataStore.edit { prefs ->
             prefs.remove(chatboxCallLogsKey)
+        }
+    }
+
+    /** Chats moved to "Archived" (long-press → Archive), WhatsApp-style. */
+    val chatboxArchivedThreads: Flow<Set<String>> =
+        context.appDataStore.data.map { prefs ->
+            val raw = prefs[chatboxArchivedThreadsKey] ?: return@map emptySet()
+            runCatching { json.decodeFromString<Set<String>>(raw) }.getOrDefault(emptySet())
+        }
+
+    suspend fun setChatboxThreadArchived(threadId: String, archived: Boolean) {
+        val clean = threadId.trim()
+        if (clean.isEmpty()) return
+        context.appDataStore.edit { prefs ->
+            val current = prefs[chatboxArchivedThreadsKey]?.let {
+                runCatching { json.decodeFromString<Set<String>>(it) }.getOrNull()
+            }.orEmpty()
+            prefs[chatboxArchivedThreadsKey] = json.encodeToString(if (archived) current + clean else current - clean)
+        }
+    }
+
+    /**
+     * "Delete chat" (for me): thread id → time it was deleted. Messages sent before that time
+     * are not shown or synced again; the chat comes back only when a newer message arrives.
+     */
+    val chatboxDeletedAt: Flow<Map<String, Long>> =
+        context.appDataStore.data.map { prefs ->
+            val raw = prefs[chatboxDeletedAtKey] ?: return@map emptyMap()
+            runCatching { json.decodeFromString<Map<String, Long>>(raw) }.getOrDefault(emptyMap())
+        }
+
+    suspend fun setChatboxDeletedAt(threadId: String, atMs: Long) {
+        val clean = threadId.trim()
+        if (clean.isEmpty()) return
+        context.appDataStore.edit { prefs ->
+            val current = prefs[chatboxDeletedAtKey]?.let {
+                runCatching { json.decodeFromString<Map<String, Long>>(it) }.getOrNull()
+            }.orEmpty()
+            prefs[chatboxDeletedAtKey] = json.encodeToString(current + (clean to atMs))
         }
     }
 

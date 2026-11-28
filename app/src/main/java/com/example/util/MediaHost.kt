@@ -26,10 +26,55 @@ object MediaHost {
     private const val CONNECT_TIMEOUT_MS = 30_000
     private const val READ_TIMEOUT_MS = 180_000
 
+    /**
+     * Photos (any size — shrunk) and small files (< ~0.9 MB: voice notes, short clips) go to the
+     * Firestore photo store, which works for every signed-in user; bigger files try catbox.
+     */
+    private suspend fun storeSmall(context: Context, bytes: ByteArray, mime: String, ext: String): Result<String>? {
+        val isImage = mime.startsWith("image/") && !mime.contains("gif")
+        val payload = if (isImage) FirestoreMedia.shrinkImage(bytes) else bytes.takeIf { it.size <= FirestoreMedia.MAX_BYTES }
+        payload ?: return null
+        return FirestoreMedia.put(
+            context, payload,
+            if (isImage) "image/jpeg" else mime,
+            if (isImage) "jpg" else ext
+        )
+    }
+
+    private fun appContext(): Context? =
+        runCatching { com.google.firebase.FirebaseApp.getInstance().applicationContext }.getOrNull()
+
+    private fun mimeOfName(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: when (ext) {
+                "m4a", "aac" -> "audio/mp4"
+                "jpg", "jpeg" -> "image/jpeg"
+                else -> "application/octet-stream"
+            }
+    }
+
+    /** Photo bytes → Firestore photo store (shrunk to fit). Used by the Shop and profile photos. */
+    suspend fun uploadImageBytes(context: Context, bytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
+        storeSmall(context, bytes, "image/jpeg", "jpg") ?: Result.failure(IOException("ছবিটা পড়া যায়নি"))
+    }
+
     /** Uploads the content behind [uri] (content:// or file://). */
     suspend fun upload(context: Context, uri: Uri): Result<String> =
         withContext(Dispatchers.IO) {
+            var storeError: Throwable? = null
             try {
+                val mime = context.contentResolver.getType(uri) ?: mimeOfName(uri.lastPathSegment.orEmpty())
+                val knownSize = querySize(context, uri)
+                if (mime.startsWith("image/") || (knownSize != null && knownSize <= FirestoreMedia.MAX_BYTES)) {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    if (bytes != null) {
+                        val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "bin"
+                        val stored = storeSmall(context, bytes, mime, ext)
+                        if (stored != null && stored.isSuccess) return@withContext stored
+                        storeError = stored?.exceptionOrNull()
+                    }
+                }
                 val size = querySize(context, uri)
                 if (size != null && size > MAX_BYTES) {
                     return@withContext Result.failure(
@@ -42,8 +87,11 @@ object MediaHost {
                     ?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
                     ?: "bin"
                 input.use { uploadStream(it, "chatbox_${System.currentTimeMillis()}.$ext", size) }
+                    .let { r -> if (r.isFailure) storeError?.let { Result.failure<String>(it) } ?: r else r }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Result.failure(e)
+                Result.failure(storeError ?: e)
             }
         }
 
@@ -56,7 +104,16 @@ object MediaHost {
             if (file.length() > MAX_BYTES) {
                 return@withContext Result.failure(IOException("File exceeds the 50 MB limit."))
             }
+            val ctx = appContext()
+            val mime = mimeOfName(file.name)
+            var storeError: Throwable? = null
+            if (ctx != null && (mime.startsWith("image/") || file.length() <= FirestoreMedia.MAX_BYTES)) {
+                val stored = storeSmall(ctx, file.readBytes(), mime, file.extension.ifBlank { "bin" })
+                if (stored != null && stored.isSuccess) return@withContext stored
+                storeError = stored?.exceptionOrNull()
+            }
             file.inputStream().use { uploadStream(it, file.name, file.length()) }
+                .let { r -> if (r.isFailure) storeError?.let { Result.failure<String>(it) } ?: r else r }
         } catch (e: Exception) {
             Result.failure(e)
         }
