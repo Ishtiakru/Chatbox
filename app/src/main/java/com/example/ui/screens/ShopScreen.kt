@@ -754,11 +754,28 @@ private fun ProductDetail(
                         Text("ঢাকার ভিতরে ${ShopRules.taka(70)} · ঢাকার বাইরে ${ShopRules.taka(120)}", fontSize = 12.sp, color = ShopMuted)
                     }
                 }
-                Text("💳 bKash · Nagad · Cash on Delivery", fontSize = 12.sp, color = ShopMuted)
                 if (product.kind == ShopKind.USED) {
+                    // 2nd hand: the buyer pays the seller's own bKash / Nagad (or cash on delivery).
+                    val methods = ShopRules.paymentOptions(product, ShopConfig())
+                    Text("💳 " + methods.joinToString(" · ") { it.label }, fontSize = 12.sp, color = ShopMuted)
                     HorizontalDivider()
                     Text("বিক্রেতা: ${product.sellerName.ifBlank { "Chatbox user" }}" + if (product.location.isNotBlank()) " · ${product.location}" else "", fontSize = 13.sp, color = ShopInk)
-                    Text("অর্ডার করলে অ্যাডমিন বিক্রেতার সাথে যোগাযোগ করে ডেলিভারি দেবেন।", fontSize = 11.sp, color = ShopMuted)
+                    Text(
+                        if (methods.size > 1) "অর্ডার করলে বিক্রেতা নিজে যোগাযোগ করে ডেলিভারি দেবেন। bKash / Nagad-এ টাকা যাবে সরাসরি বিক্রেতার নম্বরে।"
+                        else "অর্ডার করলে বিক্রেতা নিজে যোগাযোগ করে ডেলিভারি দেবেন। পেমেন্ট: Cash on Delivery।",
+                        fontSize = 11.sp, color = ShopMuted
+                    )
+                    if (canManage && methods.size == 1) {
+                        Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFFFF3E0)) {
+                            Text(
+                                "⚠️ আপনার bKash / Nagad নম্বর দেওয়া নেই — উপরে \"এডিট\" চেপে যোগ করুন, তাহলে ক্রেতা আপনার নম্বরে টাকা পাঠাতে পারবে।",
+                                fontSize = 12.sp, color = Color(0xFFE65100),
+                                modifier = Modifier.padding(10.dp).testTag("detail_missing_pay_numbers")
+                            )
+                        }
+                    }
+                } else {
+                    Text("💳 bKash · Nagad · Cash on Delivery", fontSize = 12.sp, color = ShopMuted)
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -1102,7 +1119,7 @@ private fun SellForm(
                             colors = FilterChipDefaults.filterChipColors(selectedContainerColor = kindSoft(kind), selectedLabelColor = color))
                     }
                 }
-                OutlinedTextField(description, { description = it.take(3000) }, label = { Text("বিবরণ") }, minLines = 4, modifier = Modifier.fillMaxWidth().testTag("sell_description"))
+                OutlinedTextField(description, { description = it.take(3000) }, label = { Text("পণ্যের বিবরণ") }, placeholder = { Text("যেমন: কতদিন ব্যবহার, কোনো সমস্যা আছে কি না, সাথে কী কী পাবেন (বক্স, চার্জার)…") }, minLines = 4, modifier = Modifier.fillMaxWidth().testTag("sell_description"))
             }
             Section(title = if (kind == ShopKind.USED) "আপনার যোগাযোগ" else "অন্যান্য") {
                 OutlinedTextField(location, { location = it.take(80) }, label = { Text("এলাকা / জেলা") }, singleLine = true, modifier = Modifier.fillMaxWidth())
