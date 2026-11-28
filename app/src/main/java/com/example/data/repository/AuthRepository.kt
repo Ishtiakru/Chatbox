@@ -663,6 +663,43 @@ class AuthRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Mobile-number + password accounts (…@phone.chatbox.app) verify with their password —
+     * a Google re-login is impossible for them (it fails with "[28444] Developer console…").
+     */
+    fun prefersPasswordVerification(): Boolean {
+        val u = auth.currentUser ?: return false
+        return hasPassword(u) && (u.email.orEmpty().endsWith("@phone.chatbox.app") || !hasGoogle(u))
+    }
+
+    /** True when the last real login was within [maxAgeSeconds] (admin writes need a fresh one). */
+    suspend fun isRecentlyAuthenticated(maxAgeSeconds: Long = 240L): Boolean {
+        val user = auth.currentUser ?: return false
+        val authSec = runCatching { user.getIdToken(false).await().authTimestamp }.getOrDefault(0L)
+        val nowSec = System.currentTimeMillis() / 1000L
+        return authSec > 0L && (nowSec - authSec) in -60L..maxAgeSeconds
+    }
+
+    /** Re-confirms a mobile-number account with its password (refreshes auth_time for admin rules). */
+    suspend fun reauthenticateWithPassword(password: String): Result<Unit> {
+        val user = auth.currentUser ?: return Result.failure(IllegalStateException("আগে লগইন করুন।"))
+        val email = user.email.orEmpty()
+        if (email.isBlank()) return Result.failure(IllegalStateException("এই account-এ পাসওয়ার্ড লগইন নেই।"))
+        return try {
+            user.reauthenticate(com.google.firebase.auth.EmailAuthProvider.getCredential(email, password)).await()
+            user.getIdToken(true).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthInvalidCredentialsException) {
+            Result.failure(IllegalStateException("পাসওয়ার্ড ভুল হয়েছে। আবার চেষ্টা করুন।", e))
+        } catch (e: com.google.firebase.FirebaseNetworkException) {
+            Result.failure(IllegalStateException("ইন্টারনেট নেই। নেট চালু করে আবার চেষ্টা করুন।", e))
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("যাচাই হয়নি: ${e.message ?: e.javaClass.simpleName}", e))
+        }
+    }
+
     suspend fun ensureRecentGoogleAuth(
         activityContext: Context,
         maxAgeSeconds: Long = 240L

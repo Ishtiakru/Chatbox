@@ -237,14 +237,14 @@ class SparkAdminRepository(private val context: Context) {
      * Admin "Cosmos": every Chatbox user's public profile + live presence (admins only — rules).
      * Emits an empty list when the read is not allowed.
      */
-    fun observeAllProfiles(): Flow<List<com.example.data.model.UserProfile>> = callbackFlow {
+    fun observeAllProfiles(): Flow<Result<List<com.example.data.model.UserProfile>>> = callbackFlow {
         val reg = db.collection("profiles").limit(2000)
             .addSnapshotListener { snap, error ->
                 if (error != null) {
-                    trySend(emptyList())
+                    trySend(Result.failure(error))
                     return@addSnapshotListener
                 }
-                trySend(
+                trySend(Result.success(
                     snap?.documents.orEmpty().map { d ->
                         com.example.data.model.UserProfile(
                             uid = d.id,
@@ -255,12 +255,12 @@ class SparkAdminRepository(private val context: Context) {
                             lastActiveAtMs = d.getTimestamp("lastActiveAt")?.toDate()?.time ?: 0L
                         )
                     }
-                )
+                ))
             }
         awaitClose { reg.remove() }
     }.catch { e ->
         if (e is CancellationException) throw e
-        emit(emptyList())
+        emit(Result.failure(e))
     }
 
     /** Time Capsule: a message the admin seals now that opens for everyone at [TimeCapsule.revealAtMs]. */
