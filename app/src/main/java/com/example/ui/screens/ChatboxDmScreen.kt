@@ -167,6 +167,8 @@ fun ChatboxDmScreen(
     isOnline: Boolean,
     appUpdateActive: Boolean,
     ownShortId: String = "482910",
+    /** Admin's opened Time Capsule ("" = none). */
+    timeCapsuleText: String = "",
     onSelectThread: (String) -> Unit,
     onSendMessage: (threadId: String, body: String, timeStr: String) -> Unit,
     onSendImage: (threadId: String, uri: Uri) -> Unit,
@@ -312,6 +314,7 @@ fun ChatboxDmScreen(
                         activeFilter = inboxFilter,
                         onFilterChange = { inboxFilter = it },
                         publicWelcomeBanner = publicWelcomeBanner,
+                        timeCapsuleText = timeCapsuleText,
                         isOnline = isOnline,
                         appUpdateActive = appUpdateActive,
                         onAppUpdateClick = onAppUpdateClick,
@@ -375,6 +378,7 @@ fun ChatboxDmScreen(
                         activeFilter = inboxFilter,
                         onFilterChange = { inboxFilter = it },
                         publicWelcomeBanner = publicWelcomeBanner,
+                        timeCapsuleText = timeCapsuleText,
                         isOnline = isOnline,
                         appUpdateActive = appUpdateActive,
                         onAppUpdateClick = onAppUpdateClick,
@@ -663,6 +667,7 @@ private fun ChatboxInboxPane(
     activeFilter: InboxFilter,
     onFilterChange: (InboxFilter) -> Unit,
     publicWelcomeBanner: String,
+    timeCapsuleText: String = "",
     isOnline: Boolean,
     appUpdateActive: Boolean,
     onAppUpdateClick: () -> Unit,
@@ -826,6 +831,13 @@ private fun ChatboxInboxPane(
                 }
             }
 
+            if (timeCapsuleText.isNotBlank()) {
+                item(key = "inbox_time_capsule") {
+                    Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        TimeCapsuleBanner(text = timeCapsuleText)
+                    }
+                }
+            }
             if (publicWelcomeBanner.isNotBlank()) {
                 item(key = "inbox_welcome_banner") {
                     Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
