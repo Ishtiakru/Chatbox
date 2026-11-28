@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.example.ui
 
 import android.Manifest
@@ -63,6 +65,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.flow.flatMapLatest
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -272,12 +275,14 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
         }
 
         val uid = currentUser?.uid.orEmpty()
+        // Pull-to-refresh bumps this so the Shop lists re-open their listeners.
+        var shopRefreshTick by remember { mutableStateOf(0) }
         // Latest Shop posts for the stories strip on the Chatbox page (signed-in users only).
         val shopFeedContext = LocalContext.current
         val shopFeedRepo = remember { com.example.data.repository.ShopRepository(shopFeedContext.applicationContext) }
         val shopFeed by remember(uid) {
             if (uid.isBlank()) kotlinx.coroutines.flow.flowOf(emptyList<com.example.data.model.ShopProduct>())
-            else kotlinx.coroutines.flow.combine(
+            else androidx.compose.runtime.snapshotFlow { shopRefreshTick }.flatMapLatest { kotlinx.coroutines.flow.combine(
                 shopFeedRepo.observeProducts(com.example.data.model.ShopKind.NEW),
                 shopFeedRepo.observeProducts(com.example.data.model.ShopKind.USED)
             ) { a, b ->
@@ -285,7 +290,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                     .filter { it.isAvailable }
                     .sortedByDescending { it.createdAtMs }
                     .take(20)
-            }
+            } }
         }.collectAsState(initial = emptyList())
         var shopDeepLink by remember { mutableStateOf<com.example.ui.screens.ShopDeepLink?>(null) }
         fun openShop(link: com.example.ui.screens.ShopDeepLink) {
@@ -393,7 +398,14 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
             val useSideRail = maxWidth >= 720.dp
 
             val mainContent: @Composable (Modifier) -> Unit = { contentMod ->
-                Box(modifier = contentMod) {
+                // Every page: pull down to refresh (re-opens chats, photos, presence and the Shop lists).
+                com.example.ui.components.PullToRefreshPage(
+                    onRefresh = {
+                        shopRefreshTick++
+                        viewModel.refreshLiveData()
+                    },
+                    modifier = contentMod
+                ) {
                     when (resolvedTab) {
                         is AppTab.Core -> when (resolvedTab.tab) {
                             CoreAppTab.CHATBOX -> ChatboxDmScreen(
@@ -498,7 +510,8 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                 appUpdateActive = appUpdate.active,
                                 onAppUpdateClick = { viewModel.openUpdateDialog(true) },
                                 deepLink = shopDeepLink,
-                                onDeepLinkHandled = { shopDeepLink = null }
+                                onDeepLinkHandled = { shopDeepLink = null },
+                                refreshTick = shopRefreshTick
                             )
                             CoreAppTab.CALLS -> CallsScreen(
                                 isOnline = isOnline,

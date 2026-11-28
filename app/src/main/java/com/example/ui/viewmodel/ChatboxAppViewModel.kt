@@ -2607,8 +2607,29 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         clearActiveCall()
     }
 
+    /**
+     * Pull-to-refresh: re-opens the chat / profile listeners (fresh messages, photos, presence)
+     * without touching an ongoing call. Suspends ~briefly so the spinner is visible.
+     */
+    suspend fun refreshLiveData() {
+        val uid = currentUser.value?.uid
+        if (uid != null && _activeCall.value == null) {
+            liveConversationsJob?.cancel()
+            liveMessageJobs.values.forEach { it.cancel() }
+            liveMessageJobs.clear()
+            peerProfileJobs.values.forEach { it.cancel() }
+            peerProfileJobs.clear()
+            startLiveSyncJobs(uid)
+        }
+        delay(900L)
+    }
+
     private fun startLiveSync(uid: String) {
         stopLiveSync()
+        startLiveSyncJobs(uid)
+    }
+
+    private fun startLiveSyncJobs(uid: String) {
         liveConversationsJob = viewModelScope.launch {
             relinkLocalOnlyThreads(uid)
             while (isActive) {

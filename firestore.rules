@@ -731,7 +731,7 @@ service cloud.firestore {
     function isValidShopProduct(d) {
       return d.keys().hasOnly(['kind', 'title', 'price', 'oldPrice', 'category', 'description', 'images',
           'stock', 'condition', 'location', 'sellerUid', 'sellerName', 'sellerPhone', 'sellerBkash', 'sellerNagad',
-          'status', 'createdAt', 'updatedAt'])
+          'status', 'createdAt', 'updatedAt', 'deleteAt'])
         && d.kind in ['new', 'used']
         && d.title is string && d.title.size() > 0 && d.title.size() <= 120
         && d.price is int && d.price > 0 && d.price <= 100000000
@@ -747,6 +747,7 @@ service cloud.firestore {
         && d.sellerPhone is string && d.sellerPhone.size() <= 15
         && (!('sellerBkash' in d) || (d.sellerBkash is string && d.sellerBkash.size() <= 15))
         && (!('sellerNagad' in d) || (d.sellerNagad is string && d.sellerNagad.size() <= 15))
+        && (!('deleteAt' in d) || d.deleteAt is timestamp)
         && d.status in ['active', 'sold'];
     }
 
@@ -763,8 +764,10 @@ service cloud.firestore {
         && incoming().sellerUid == existing().sellerUid
         && incoming().createdAt == existing().createdAt
         && (isSparkAdmin() || (existing().kind == 'used' && existing().sellerUid == request.auth.uid));
+      // Delivered posts are removed 1 h later (deleteAt) by any signed-in phone that sees them.
       allow delete: if isSignedIn()
-        && (isSparkAdmin() || (resource.data.kind == 'used' && resource.data.sellerUid == request.auth.uid));
+        && (isSparkAdmin() || (resource.data.kind == 'used' && resource.data.sellerUid == request.auth.uid)
+          || (('deleteAt' in resource.data) && resource.data.deleteAt < request.time));
     }
 
     // Small photos / voice notes (catbox stopped accepting uploads; Storage needs billing).

@@ -37,8 +37,11 @@ data class ShopProduct(
     val sellerNagad: String = "",
     /** "active" | "sold" */
     val status: String = "active",
-    val createdAtMs: Long = 0L
+    val createdAtMs: Long = 0L,
+    /** Set when an order is delivered: the post disappears everywhere after this time (0 = never). */
+    val deleteAtMs: Long = 0L
 ) {
+    fun isExpired(nowMs: Long): Boolean = deleteAtMs in 1..nowMs
     val discountPercent: Int
         get() = if (oldPrice > price && price > 0) (((oldPrice - price) * 100) / oldPrice).toInt() else 0
     val isAvailable: Boolean get() = status == "active" && stock > 0
@@ -127,6 +130,8 @@ object ShopCategories {
 
 object ShopRules {
     const val MAX_QTY = 20L
+    /** A post is removed from everywhere this long after its order is marked delivered. */
+    const val AUTO_DELETE_AFTER_MS = 60L * 60L * 1000L
     const val MAX_IMAGES = 6
     private val BD_PHONE = Regex("^01[3-9][0-9]{8}$")
 

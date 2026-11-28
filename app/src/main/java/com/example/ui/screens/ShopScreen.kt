@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.example.ui.screens
 
 import android.content.Intent
@@ -37,6 +39,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import kotlinx.coroutines.flow.flatMapLatest
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -157,7 +160,9 @@ fun ShopScreen(
     onAppUpdateClick: () -> Unit,
     modifier: Modifier = Modifier,
     deepLink: ShopDeepLink? = null,
-    onDeepLinkHandled: () -> Unit = {}
+    onDeepLinkHandled: () -> Unit = {},
+    /** Changes on pull-to-refresh → every Shop list re-subscribes (navigation stays where it is). */
+    refreshTick: Int = 0
 ) {
     val context = LocalContext.current
     val repo = remember { ShopRepository(context.applicationContext) }
@@ -184,19 +189,23 @@ fun ShopScreen(
     fun back() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
     BackHandler(enabled = stack.size > 1) { back() }
 
-    val newProducts by remember { repo.observeProducts(ShopKind.NEW) }.collectAsState(initial = null)
-    val usedProducts by remember { repo.observeProducts(ShopKind.USED) }.collectAsState(initial = null)
-    val config by remember { repo.observeConfig() }.collectAsState(initial = ShopConfig())
+    // Pull-to-refresh: listeners re-open but the last data stays on screen meanwhile (no flicker,
+    // forms keep what was typed).
+    val tickState = androidx.compose.runtime.rememberUpdatedState(refreshTick)
+    val ticks = remember { androidx.compose.runtime.snapshotFlow { tickState.value } }
+    val newProducts by remember { ticks.flatMapLatest { repo.observeProducts(ShopKind.NEW) } }.collectAsState(initial = null)
+    val usedProducts by remember { ticks.flatMapLatest { repo.observeProducts(ShopKind.USED) } }.collectAsState(initial = null)
+    val config by remember { ticks.flatMapLatest { repo.observeConfig() } }.collectAsState(initial = ShopConfig())
     val adminOrders by remember(isAdmin) {
-        if (isAdmin) repo.observeOrders() else kotlinx.coroutines.flow.flowOf(null)
+        if (isAdmin) ticks.flatMapLatest { repo.observeOrders() } else kotlinx.coroutines.flow.flowOf(null)
     }.collectAsState(initial = null)
     val myOrders by remember(currentUserId) {
-        if (currentUserId.isNotBlank()) repo.observeOrders(buyerUid = currentUserId) else kotlinx.coroutines.flow.flowOf(null)
+        if (currentUserId.isNotBlank()) ticks.flatMapLatest { repo.observeOrders(buyerUid = currentUserId) } else kotlinx.coroutines.flow.flowOf(null)
     }.collectAsState(initial = null)
 
     // 2nd hand: orders for this user's own items (buyers pay the seller directly).
     val sellerOrders by remember(currentUserId) {
-        if (currentUserId.isNotBlank()) repo.observeOrders(sellerUid = currentUserId) else kotlinx.coroutines.flow.flowOf(null)
+        if (currentUserId.isNotBlank()) ticks.flatMapLatest { repo.observeOrders(sellerUid = currentUserId) } else kotlinx.coroutines.flow.flowOf(null)
     }.collectAsState(initial = null)
     val mySaleOrders = sellerOrders?.map { list -> list.filter { it.kind == ShopKind.USED } }
 
@@ -744,6 +753,15 @@ private fun ProductDetail(
                     Tag(if (product.isAvailable) (if (product.kind == ShopKind.NEW) "স্টকে আছে ${product.stock}টি" else "পাওয়া যাচ্ছে") else "বিক্রি শেষ", if (product.isAvailable) Color(0xFF2E7D32) else Color(0xFFC62828))
                 }
             }
+            if (product.deleteAtMs > 0L) {
+                Surface(color = Color(0xFFE8F5E9), modifier = Modifier.fillMaxWidth().testTag("detail_auto_delete")) {
+                    Text(
+                        "✅ বিক্রি হয়ে গেছে — এই পোস্ট ${fmtTime(product.deleteAtMs)}-এ সব জায়গা থেকে মুছে যাবে।",
+                        color = Color(0xFF2E7D32), fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+                }
+            }
             Spacer(Modifier.height(8.dp))
             Column(Modifier.fillMaxWidth().background(Color.White).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1278,7 +1296,7 @@ private fun AdminOrderCard(o: ShopOrder, repo: ShopRepository) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var err by remember { mutableStateOf<String?>(null) }
-    fun set(s: OrderStatus) { scope.launch { repo.setOrderStatus(o.id, s).onFailure { err = friendlyFirestoreMessage(it) } } }
+    fun set(s: OrderStatus) { scope.launch { repo.setOrderStatus(o, s).onFailure { err = friendlyFirestoreMessage(it) } } }
     fun dial(n: String) { runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$n")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
 
     Surface(shape = RoundedCornerShape(16.dp), color = Color.White, border = BorderStroke(1.dp, if (o.status == OrderStatus.PENDING) ShopOrange.copy(alpha = 0.5f) else Color(0xFFE5E5EA)), modifier = Modifier.testTag("order_${o.id}")) {
@@ -1319,6 +1337,11 @@ private fun AdminOrderCard(o: ShopOrder, repo: ShopRepository) {
                 }
             }
             err?.let { Text(it, color = Color(0xFFC62828), fontSize = 12.sp) }
+            if (o.status == OrderStatus.SHIPPED) {
+                Text("ডেলিভারি সম্পন্ন করলে পোস্টটি ১ ঘণ্টা পর সব জায়গা থেকে মুছে যাবে।", fontSize = 11.sp, color = ShopMuted)
+            } else if (o.status == OrderStatus.DELIVERED) {
+                Text("✅ ডেলিভারি হয়েছে — পোস্টটি ডেলিভারির ১ ঘণ্টা পর নিজে থেকে মুছে যাবে।", fontSize = 11.sp, color = Color(0xFF2E7D32))
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 when (o.status) {
                     OrderStatus.PENDING -> {

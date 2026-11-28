@@ -105,4 +105,14 @@ class ShopRulesTest {
         assertTrue(ShopRules.validateSellerPayNumbers("123", "") != null)
         assertTrue(ShopRules.validateSellerPayNumbers("01712345678", "999") != null)
     }
+
+    @Test
+    fun deliveredPostsExpireAfterOneHour() {
+        assertEquals(3_600_000L, ShopRules.AUTO_DELETE_AFTER_MS)
+        val now = 1_000_000_000L
+        assertFalse(ShopProduct().isExpired(now))
+        assertFalse(ShopProduct(deleteAtMs = now + 1).isExpired(now))
+        assertTrue(ShopProduct(deleteAtMs = now).isExpired(now))
+        assertTrue(ShopProduct(deleteAtMs = now - ShopRules.AUTO_DELETE_AFTER_MS).isExpired(now))
+    }
 }
