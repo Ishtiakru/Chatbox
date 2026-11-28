@@ -134,6 +134,7 @@ private sealed interface ShopRoute {
     data class Sell(val kind: ShopKind, val editId: String? = null) : ShopRoute
     data object OrderBox : ShopRoute
     data object MyOrders : ShopRoute
+    data object SellerOrders : ShopRoute
     data object Settings : ShopRoute
 }
 
@@ -193,6 +194,12 @@ fun ShopScreen(
         if (currentUserId.isNotBlank()) repo.observeOrders(buyerUid = currentUserId) else kotlinx.coroutines.flow.flowOf(null)
     }.collectAsState(initial = null)
 
+    // 2nd hand: orders for this user's own items (buyers pay the seller directly).
+    val sellerOrders by remember(currentUserId) {
+        if (currentUserId.isNotBlank()) repo.observeOrders(sellerUid = currentUserId) else kotlinx.coroutines.flow.flowOf(null)
+    }.collectAsState(initial = null)
+    val mySaleOrders = sellerOrders?.map { list -> list.filter { it.kind == ShopKind.USED } }
+
     fun productsOf(kind: ShopKind) = (if (kind == ShopKind.NEW) newProducts else usedProducts)?.getOrNull().orEmpty()
     fun find(id: String, kind: ShopKind) = productsOf(kind).firstOrNull { it.id == id }
     val pendingCount = adminOrders?.getOrNull()?.count { it.status == OrderStatus.PENDING } ?: 0
@@ -206,6 +213,10 @@ fun ShopScreen(
                 newCount = productsOf(ShopKind.NEW).count { it.isAvailable },
                 usedCount = productsOf(ShopKind.USED).count { it.isAvailable },
                 myOrderCount = myOrders?.getOrNull()?.size ?: 0,
+                showSales = productsOf(ShopKind.USED).any { it.sellerUid == currentUserId && currentUserId.isNotBlank() } ||
+                    mySaleOrders?.getOrNull().orEmpty().isNotEmpty(),
+                salePendingCount = mySaleOrders?.getOrNull().orEmpty().count { it.status == OrderStatus.PENDING },
+                onSales = { go(ShopRoute.SellerOrders) },
                 appUpdateActive = appUpdateActive,
                 onAppUpdateClick = onAppUpdateClick,
                 onOpen = { go(ShopRoute.Market(it)) },
@@ -274,6 +285,7 @@ fun ShopScreen(
                 onSaved = { back() }
             )
             ShopRoute.OrderBox -> OrderBoxScreen(adminOrders, repo, onBack = { back() })
+            ShopRoute.SellerOrders -> OrderBoxScreen(mySaleOrders, repo, onBack = { back() }, title = "🏷️ আমার বিক্রির অর্ডার")
             ShopRoute.MyOrders -> MyOrdersScreen(myOrders, repo, onBack = { back() })
             ShopRoute.Settings -> ShopSettingsScreen(config, currentUserId, repo, onBack = { back() })
         }
@@ -290,6 +302,9 @@ private fun ShopHome(
     newCount: Int,
     usedCount: Int,
     myOrderCount: Int,
+    showSales: Boolean = false,
+    salePendingCount: Int = 0,
+    onSales: () -> Unit = {},
     appUpdateActive: Boolean,
     onAppUpdateClick: () -> Unit,
     onOpen: (ShopKind) -> Unit,
@@ -311,6 +326,11 @@ private fun ShopHome(
             ChatboxUpdateBadge(appUpdateActive = appUpdateActive, onUpdateClick = onAppUpdateClick)
             IconButton(onClick = onMyOrders, modifier = Modifier.testTag("shop_my_orders")) {
                 BadgeBox(myOrderCount, ShopMuted) { Icon(Icons.AutoMirrored.Rounded.ReceiptLong, contentDescription = "আমার অর্ডার", tint = ShopInk) }
+            }
+            if (showSales) {
+                IconButton(onClick = onSales, modifier = Modifier.testTag("shop_my_sales")) {
+                    BadgeBox(salePendingCount, Color(0xFFE53935)) { Text("🏷️", fontSize = 20.sp) }
+                }
             }
             if (isAdmin) {
                 IconButton(onClick = onOrderBox, modifier = Modifier.testTag("shop_order_box")) {
@@ -867,7 +887,16 @@ private fun CheckoutScreen(
                 }
             }
             Section(title = "পেমেন্ট মেথড") {
-                PaymentMethod.entries.forEach { m ->
+                val payOptions = remember(product, config) { ShopRules.paymentOptions(product, config) }
+                LaunchedEffect(payOptions) { if (method !in payOptions) method = PaymentMethod.COD }
+                if (product.kind == ShopKind.USED) {
+                    Text(
+                        if (payOptions.size > 1) "bKash / Nagad-এ টাকা যাবে সরাসরি বিক্রেতা ${product.sellerName.ifBlank { "" }}-এর নম্বরে।"
+                        else "বিক্রেতা bKash / Nagad নম্বর দেননি — Cash on Delivery-তে কিনুন।",
+                        fontSize = 12.sp, color = UsedTeal
+                    )
+                }
+                payOptions.forEach { m ->
                     ChoiceRow(
                         selected = method == m,
                         title = when (m) { PaymentMethod.BKASH -> "🩷 bKash"; PaymentMethod.NAGAD -> "🧡 Nagad"; PaymentMethod.COD -> "💵 Cash on Delivery" },
@@ -876,15 +905,21 @@ private fun CheckoutScreen(
                     ) { method = m }
                 }
                 if (method.needsTrxId) {
-                    val number = if (method == PaymentMethod.BKASH) config.bkashNumber else config.nagadNumber
+                    val number = ShopRules.payNumber(product, config, method)
                     Surface(shape = RoundedCornerShape(12.dp), color = if (method == PaymentMethod.BKASH) Color(0xFFFCE4EC) else Color(0xFFFFF3E0)) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (number.isNotBlank()) {
-                                Text("${method.label} নম্বরে মোট ${ShopRules.taka(total)} Send Money করুন:", fontSize = 13.sp, color = ShopInk)
+                                Text(
+                                    (if (product.kind == ShopKind.USED) "বিক্রেতার " else "") + "${method.label} নম্বরে মোট ${ShopRules.taka(total)} Send Money করুন:",
+                                    fontSize = 13.sp, color = ShopInk
+                                )
                                 Text(number, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = ShopInk, modifier = Modifier.testTag("checkout_pay_number"))
                                 Text("তারপর পাওয়া Transaction ID নিচে লিখুন।", fontSize = 12.sp, color = ShopMuted)
                             } else {
-                                Text("অ্যাডমিন এখনো ${method.label} নম্বর দেননি — Cash on Delivery বেছে নিন, অথবা পরে চেষ্টা করুন।", fontSize = 13.sp, color = Color(0xFFC62828))
+                                Text(
+                                    (if (product.kind == ShopKind.USED) "বিক্রেতা" else "অ্যাডমিন") + " এখনো ${method.label} নম্বর দেননি — Cash on Delivery বেছে নিন।",
+                                    fontSize = 13.sp, color = Color(0xFFC62828)
+                                )
                             }
                         }
                     }
@@ -905,7 +940,7 @@ private fun CheckoutScreen(
             Button(
                 onClick = {
                     val errs = ShopRules.validateOrder(name, phone, address, method, trx).toMutableList()
-                    if (method.needsTrxId && (if (method == PaymentMethod.BKASH) config.bkashNumber else config.nagadNumber).isBlank()) {
+                    if (method.needsTrxId && ShopRules.payNumber(product, config, method).isBlank()) {
                         errs += "${method.label} এখন চালু নেই — Cash on Delivery বেছে নিন"
                     }
                     if (!isOnline) errs += "ইন্টারনেট নেই"
@@ -1010,6 +1045,8 @@ private fun SellForm(
     var condition by remember { mutableStateOf(editing?.condition?.ifBlank { null } ?: "good") }
     var location by remember { mutableStateOf(editing?.location.orEmpty()) }
     var phone by remember { mutableStateOf(editing?.sellerPhone?.ifBlank { null } ?: defaultPhone) }
+    var bkash by remember { mutableStateOf(editing?.sellerBkash.orEmpty()) }
+    var nagad by remember { mutableStateOf(editing?.sellerNagad.orEmpty()) }
     var description by remember { mutableStateOf(editing?.description.orEmpty()) }
     val existingImages = remember { mutableStateListOf<String>().apply { addAll(editing?.images.orEmpty()) } }
     val newImages = remember { mutableStateListOf<Uri>() }
@@ -1071,7 +1108,14 @@ private fun SellForm(
                 OutlinedTextField(location, { location = it.take(80) }, label = { Text("এলাকা / জেলা") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (kind == ShopKind.USED) {
                     OutlinedTextField(phone, { phone = it.take(15) }, label = { Text("আপনার মোবাইল নম্বর *") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth().testTag("sell_phone"))
-                    Text("অর্ডার এলে অ্যাডমিন এই নম্বরে আপনার সাথে যোগাযোগ করবেন।", fontSize = 11.sp, color = ShopMuted)
+                }
+            }
+            if (kind == ShopKind.USED) {
+                Section(title = "টাকা নেওয়ার নম্বর (আপনার)") {
+                    Text("ক্রেতা bKash / Nagad-এ টাকা পাঠালে সরাসরি আপনার নম্বরে যাবে। অন্তত একটা দিন।", fontSize = 12.sp, color = ShopMuted)
+                    OutlinedTextField(bkash, { bkash = it.take(15) }, label = { Text("🩷 আপনার bKash নম্বর") }, placeholder = { Text("01XXXXXXXXX") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth().testTag("sell_bkash"))
+                    OutlinedTextField(nagad, { nagad = it.take(15) }, label = { Text("🧡 আপনার Nagad নম্বর") }, placeholder = { Text("01XXXXXXXXX") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth().testTag("sell_nagad"))
+                    Text("অর্ডার এলে Shop-এর \"🏷️ আমার বিক্রি\" বাটনে দেখবেন — ক্রেতার নাম, নম্বর, ঠিকানা আর TrxID সহ।", fontSize = 11.sp, color = ShopMuted)
                 }
             }
             error?.let { Text(it, color = Color(0xFFC62828)) }
@@ -1086,6 +1130,7 @@ private fun SellForm(
                         p <= 0L -> "দাম লিখুন"
                         existingImages.isEmpty() && newImages.isEmpty() -> "অন্তত একটা ছবি দিন"
                         kind == ShopKind.USED && sellerPhone == null -> "সঠিক মোবাইল নম্বর দিন"
+                        kind == ShopKind.USED -> ShopRules.validateSellerPayNumbers(bkash, nagad)
                         else -> null
                     }
                     if (error != null) return@Button
@@ -1120,6 +1165,8 @@ private fun SellForm(
                             sellerUid = editing?.sellerUid ?: currentUserId,
                             sellerName = editing?.sellerName ?: displayName.ifBlank { if (isAdmin) "Chatbox Shop" else "Chatbox user" },
                             sellerPhone = sellerPhone.orEmpty(),
+                            sellerBkash = if (kind == ShopKind.USED) bkash.trim().takeIf { it.isNotEmpty() }?.let { ShopRules.normalizePhone(it) }.orEmpty() else "",
+                            sellerNagad = if (kind == ShopKind.USED) nagad.trim().takeIf { it.isNotEmpty() }?.let { ShopRules.normalizePhone(it) }.orEmpty() else "",
                             status = editing?.status ?: "active"
                         )
                         repo.saveProduct(product)
@@ -1155,12 +1202,12 @@ private fun Thumb(model: Any, onRemove: () -> Unit) {
 private fun fmtTime(ms: Long) = SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).format(Date(ms))
 
 @Composable
-private fun OrderBoxScreen(result: Result<List<ShopOrder>>?, repo: ShopRepository, onBack: () -> Unit) {
+private fun OrderBoxScreen(result: Result<List<ShopOrder>>?, repo: ShopRepository, onBack: () -> Unit, title: String = "📥 Order Box") {
     var filter by remember { mutableStateOf<OrderStatus?>(OrderStatus.PENDING) }
     val all = result?.getOrNull().orEmpty()
     val shown = all.filter { filter == null || it.status == filter }
     Column(Modifier.fillMaxSize().testTag("shop_order_box_screen")) {
-        ShopTopBar("📥 Order Box", ShopOrange, onBack)
+        ShopTopBar(title, ShopOrange, onBack)
         val todayStart = remember { java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0) }.timeInMillis }
         Row(Modifier.fillMaxWidth().background(Color.White).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MiniStat("নতুন", all.count { it.status == OrderStatus.PENDING }.toString(), Color(0xFFE53935), Modifier.weight(1f))

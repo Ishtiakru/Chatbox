@@ -97,6 +97,8 @@ class ShopRepository(private val context: Context) {
             "sellerUid" to p.sellerUid,
             "sellerName" to p.sellerName.trim().take(80),
             "sellerPhone" to p.sellerPhone.take(15),
+            "sellerBkash" to p.sellerBkash.take(15),
+            "sellerNagad" to p.sellerNagad.take(15),
             "status" to p.status,
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -157,9 +159,14 @@ class ShopRepository(private val context: Context) {
     }
 
     /** Admin: every order (newest first). Buyer ([buyerUid] set): only their own orders. */
-    fun observeOrders(buyerUid: String? = null): Flow<Result<List<ShopOrder>>> = callbackFlow {
+    /** All orders (admin), a buyer's own orders, or orders for a seller's items. */
+    fun observeOrders(buyerUid: String? = null, sellerUid: String? = null): Flow<Result<List<ShopOrder>>> = callbackFlow {
         val base = db.collection("shopOrders")
-        val query = if (buyerUid != null) base.whereEqualTo("buyerUid", buyerUid).limit(200) else base.limit(500)
+        val query = when {
+            buyerUid != null -> base.whereEqualTo("buyerUid", buyerUid).limit(200)
+            sellerUid != null -> base.whereEqualTo("sellerUid", sellerUid).limit(300)
+            else -> base.limit(500)
+        }
         val reg = query.addSnapshotListener { snap, error ->
             if (error != null) {
                 trySend(Result.failure(error))
@@ -229,6 +236,8 @@ class ShopRepository(private val context: Context) {
         sellerUid = getString("sellerUid").orEmpty(),
         sellerName = getString("sellerName").orEmpty(),
         sellerPhone = getString("sellerPhone").orEmpty(),
+        sellerBkash = getString("sellerBkash").orEmpty(),
+        sellerNagad = getString("sellerNagad").orEmpty(),
         status = getString("status") ?: "active",
         createdAtMs = getTimestamp("createdAt")?.toDate()?.time ?: System.currentTimeMillis()
     )
