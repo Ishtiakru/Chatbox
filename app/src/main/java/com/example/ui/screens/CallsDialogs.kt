@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -1068,7 +1069,7 @@ private fun IncomingCallAction(
                 .size(68.dp)
                 .then(
                     if (swipeUpToFire) Modifier.pointerInput(Unit) {
-                        androidx.compose.foundation.gestures.detectVerticalDragGestures(
+                        detectVerticalDragGestures(
                             onDragEnd = {
                                 if (drag <= -fireAt && !fired) { fired = true; latestClick() }
                                 drag = 0f
