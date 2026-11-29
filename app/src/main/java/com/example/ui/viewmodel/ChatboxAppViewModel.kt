@@ -2278,26 +2278,69 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
 
     /** Caller presses audio/video call: local dialog + ringing signal to the peer. */
     fun startCall(threadId: String, peerName: String, isVideo: Boolean) {
-        if (_activeCall.value != null) return
-        val thread = chatboxThreads.value.firstOrNull { it.id == threadId }
-        if (thread != null && !thread.isGroup && thread.conversationId.isBlank()) {
-            // A contact that was never linked to a real Chatbox account: the call could
-            // never reach anyone (it used to "ring" forever). Say so instead.
-            runCatching {
-                android.widget.Toast.makeText(
-                    getApplication(),
-                    "$peerName এখনো Chatbox অ্যাকাউন্টের সাথে যুক্ত নন — একবার মেসেজ পাঠিয়ে নিন, তারপর কল করুন।",
-                    android.widget.Toast.LENGTH_LONG
-                ).show()
+        startCallChecked(threadId, peerName, isVideo, allowLink = true)
+    }
+
+    private fun startCallChecked(threadId: String, peerName: String, isVideo: Boolean, allowLink: Boolean) {
+        if (_activeCall.value != null) {
+            showUserNotice("আরেকটা কল চলছে — আগে সেটা শেষ করুন।")
+            return
+        }
+        val me = currentUser.value
+        if (me == null) {
+            showUserNotice("কল করতে আগে লগইন করুন।")
+            return
+        }
+        val threads = chatboxThreads.value
+        // Call-log entries can point at an old thread id (chats get merged/re-linked):
+        // find the same person again instead of "ringing" into nothing.
+        val thread = threads.firstOrNull { it.id == threadId }
+            ?: threads.firstOrNull { !it.isGroup && it.peerUid.isNotBlank() && it.name.equals(peerName, ignoreCase = true) }
+        if (thread == null) {
+            showUserNotice("$peerName-কে খুঁজে পাওয়া যায়নি — চ্যাট থেকে কল করুন।")
+            return
+        }
+        if (!thread.isGroup && thread.conversationId.isBlank()) {
+            // Not linked to the live conversation yet (e.g. linking failed while offline):
+            // link it now and then place the call, instead of refusing.
+            if (!allowLink) {
+                showUserNotice("$peerName-এর সাথে সংযোগ করা যায়নি। ইন্টারনেট দেখে একবার মেসেজ পাঠিয়ে আবার কল করুন।")
+                return
+            }
+            showUserNotice("$peerName-এর সাথে সংযোগ করছি…")
+            viewModelScope.launch {
+                val linkedId = runCatching { linkThreadForCall(thread, me.uid) }
+                    .onFailure { Log.w(LIVE_TAG, "call link failed", it) }.getOrNull()
+                startCallChecked(linkedId ?: thread.id, peerName, isVideo, allowLink = false)
             }
             return
         }
-        if (currentUser.value == null) {
-            runCatching {
-                android.widget.Toast.makeText(getApplication(), "কল করতে আগে লগইন করুন।", android.widget.Toast.LENGTH_LONG).show()
-            }
-            return
+        placeCall(thread.id, peerName, isVideo)
+    }
+
+    /** Links [thread] to its Firestore conversation; returns the (possibly merged) thread id once visible. */
+    private suspend fun linkThreadForCall(thread: ChatboxThread, myUid: String): String? {
+        var peerUid = thread.peerUid
+        if (peerUid.isBlank()) {
+            val ident = thread.shortId.ifBlank { thread.phoneNumber }
+            if (ident.isBlank()) return null
+            linkThreadToRealPeer(thread.id, ident, keepCustomName = true, myUid = myUid)
+            peerUid = prefs.chatboxThreads.first().firstOrNull { it.id == thread.id }?.peerUid.orEmpty()
+            if (peerUid.isBlank()) return null
+        } else {
+            attachConversation(thread.id, peerUid, myUid)
         }
+        // wait until the in-memory thread list shows the link (the signals are sent from it)
+        val linked = withTimeoutOrNull(6_000L) {
+            chatboxThreads.first { list ->
+                list.any { !it.isGroup && it.conversationId.isNotBlank() && (it.id == thread.id || it.peerUid == peerUid) }
+            }
+        } ?: return null
+        return (linked.firstOrNull { it.id == thread.id && it.conversationId.isNotBlank() }
+            ?: linked.firstOrNull { !it.isGroup && it.peerUid == peerUid && it.conversationId.isNotBlank() })?.id
+    }
+
+    private fun placeCall(threadId: String, peerName: String, isVideo: Boolean) {
         val callId = "call_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}"
         _activeCall.value = ActiveChatboxCall(
             callId = callId,
@@ -2468,7 +2511,19 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         val body = (CALL_SIG_PREFIX + "$callId|$action|${if (isVideo) "1" else "0"}")
             .take(ChatboxConstants.MAX_MESSAGE_BODY_LENGTH)
         viewModelScope.launch {
-            runCatching { liveChatRepo.sendLiveMessage(convId, myUid, body) }
+            // the ring/accept/end signal must arrive — retry a couple of times on a flaky network
+            var ok = false
+            repeat(3) { attempt ->
+                if (!ok) {
+                    val r = runCatching { liveChatRepo.sendLiveMessage(convId, myUid, body) }
+                    ok = r.isSuccess && r.getOrNull()?.isSuccess == true
+                    if (!ok) delay(500L * (attempt + 1))
+                }
+            }
+            if (!ok) {
+                Log.w(LIVE_TAG, "call signal $action failed")
+                if (action == "start") showUserNotice("কল পাঠানো যায়নি — ইন্টারনেট সংযোগ দেখুন।")
+            }
         }
     }
 
