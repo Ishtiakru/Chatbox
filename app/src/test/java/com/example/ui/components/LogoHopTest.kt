@@ -6,60 +6,69 @@ import org.junit.Test
 
 class LogoHopTest {
 
-    @Test
-    fun hopsAcrossChatoxInRequestedOrder() {
-        // C h a t (skip b) o x
-        assertEquals(listOf(0, 1, 2, 3, 5, 6), LogoHop.PATH.toList())
-        val landings = mutableListOf<Int>()
+    private fun sample(step: Float = 5f): List<LogoHop.Frame> {
+        val out = mutableListOf<LogoHop.Frame>()
         var t = 0f
         while (t < LogoHop.CYCLE_MS) {
-            val f = LogoHop.frameAt(t)
-            if (f.from == f.to && landings.lastOrNull() != f.to) landings += f.to
-            t += 5f
+            out += LogoHop.frameAt(t)
+            t += step
         }
-        assertEquals(listOf(1, 2, 3, 5, 6), landings)
+        return out
     }
 
     @Test
-    fun startsOnCAndIsFast() {
-        val start = LogoHop.frameAt(0f)
-        assertEquals(0, start.from)
-        assertEquals(0f, start.lift, 0.0001f)
-        assertTrue("each hop should be quick", LogoHop.HOP_MS <= 400)
-        assertTrue("whole loop under 5 s", LogoHop.CYCLE_MS < 5_000)
+    fun mainLogoStartsHomeThenToursChatoxInRequestedOrder() {
+        // C h a t (skip b) o x
+        assertEquals(listOf(0, 1, 2, 3, 5, 6), LogoHop.PATH.toList())
+        val stops = mutableListOf<Int>()
+        for (f in sample()) {
+            if (f.from == f.to && stops.lastOrNull() != f.to) stops += f.to
+        }
+        assertEquals(listOf(LogoHop.HOME, 0, 1, 2, 3, 5, 6), stops)
     }
 
     @Test
-    fun arcPeaksMidHopAndLandsOnLetters() {
-        val mid = LogoHop.frameAt(LogoHop.HOP_MS / 2f)
+    fun homeIsFullSizeWithoutFaceAndLettersAreSmaller() {
+        val home = LogoHop.frameAt(0f)
+        assertEquals(LogoHop.HOME, home.from)
+        assertEquals(1f, home.scale, 0.0001f)
+        assertEquals(0f, home.eyesAlpha, 0.0001f)
+        val onLetter = sample().first { it.from == it.to && it.to == 3 }
+        assertEquals(LogoHop.LETTER_SCALE, onLetter.scale, 0.0001f)
+        assertEquals(1f, onLetter.eyesAlpha, 0.0001f)
+    }
+
+    @Test
+    fun hopsAreFastAndArcPeaksMidway() {
+        assertTrue(LogoHop.HOP_MS <= 400)
+        assertTrue(LogoHop.CYCLE_MS < 6_000)
+        val firstHopStart = (LogoHop.HOME_MS + LogoHop.DROP_MS + LogoHop.REST_MS).toFloat()
+        val mid = LogoHop.frameAt(firstHopStart + LogoHop.HOP_MS / 2f)
+        assertEquals(0, mid.from)
+        assertEquals(1, mid.to)
         assertEquals(1f, mid.lift, 0.01f)
-        val landed = LogoHop.frameAt(LogoHop.HOP_MS + 1f)
-        assertEquals(0f, landed.lift, 0.0001f)
-        assertEquals(1, landed.to)
     }
 
     @Test
     fun winksOnceOnX() {
         var shut = 0
         var wasShut = false
-        var t = 0f
-        while (t < LogoHop.CYCLE_MS) {
-            val f = LogoHop.frameAt(t)
+        for (f in sample()) {
             val isShut = f.eyeOpen < 0.05f
             if (isShut && !wasShut) {
                 shut++
-                assertEquals(6, f.to) // on the "x"
+                assertEquals(6, f.to)
             }
             wasShut = isShut
-            t += 5f
         }
         assertEquals(1, shut)
     }
 
     @Test
-    fun loopsBackToC() {
+    fun jumpsBackHomeAndLoops() {
         val end = LogoHop.frameAt(LogoHop.CYCLE_MS - 0.5f)
-        assertEquals(0, end.to)
+        assertEquals(LogoHop.HOME, end.to)
+        assertEquals(1f, end.scale, 0.01f)
         assertEquals(LogoHop.frameAt(10f), LogoHop.frameAt(LogoHop.CYCLE_MS + 10f))
     }
 }
