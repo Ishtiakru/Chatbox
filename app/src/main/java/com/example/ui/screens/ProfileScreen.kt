@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -34,14 +32,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Key
@@ -59,7 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.example.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -81,7 +79,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -98,13 +95,12 @@ import com.example.data.model.WorldLanguages
 import com.example.data.repository.LiveChatRepository
 import com.example.ui.components.ChatboxSearchField
 import com.example.ui.components.MessengerAvatar
+import com.example.ui.components.ProfileDialogMode
 import com.example.ui.components.ProfileModalDialog
 import com.example.ui.theme.ChatboxPrimary
-import com.example.ui.theme.ChatboxSoftLavender
 import com.example.ui.theme.ChatboxUpdateGreen
 import com.example.ui.theme.LocalChatboxColors
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -112,9 +108,12 @@ import java.io.File
 
 private enum class ProfileSheet {
     NONE,
-    EDIT_PROFILE,
+    EDIT_ABOUT,
+    ACCOUNT,
+    EDIT_NAME,
     PRIVACY,
     CHATS,
+    NOTIFICATIONS,
     STORAGE,
     LANGUAGE,
     APPEARANCE,
@@ -161,7 +160,8 @@ fun ProfileScreen(
     onChangeLiveLocation: (Boolean) -> Unit,
     onLanguageSelected: (String) -> Unit,
     onAppUpdateClick: () -> Unit,
-    onNavigateTab: (CoreAppTab) -> Unit
+    onNavigateTab: (CoreAppTab) -> Unit,
+    onLogout: () -> Unit = {}
 ) {
     val colors = LocalChatboxColors.current
     val context = LocalContext.current
@@ -171,7 +171,6 @@ fun ProfileScreen(
     var activeSheet by remember { mutableStateOf(ProfileSheet.NONE) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var copiedId by remember { mutableStateOf(false) }
     var cacheBytes by remember { mutableLongStateOf(0L) }
 
     val cloudBlockedIds by remember(currentUserId) {
@@ -249,46 +248,27 @@ fun ProfileScreen(
 
     val rows = remember(
         effectiveShortId,
-        blockedIds.size,
-        quickReaction,
         appearance,
         appUpdate,
         languageLabel,
         userEmail,
-        isAdmin
+        isAdmin,
+        localProfile.phoneNumber
     ) {
         listOf(
             ProfileMenuRow(
                 id = "account",
                 title = "Account",
-                subtitle = if (effectiveShortId.isNotBlank()) {
-                    "6-digit ID ($effectiveShortId), display name, phone number"
-                } else {
-                    "Display name, 6-digit Chatbox ID, phone discovery"
-                },
+                subtitle = "6-digit ID, phone number & Gmail",
                 icon = Icons.Rounded.Key,
-                onClick = { activeSheet = ProfileSheet.EDIT_PROFILE }
-            ),
-            ProfileMenuRow(
-                id = "privacy",
-                title = "Privacy",
-                subtitle = "Blocked accounts (${blockedIds.size}), live location sharing",
-                icon = Icons.Rounded.Lock,
-                onClick = { activeSheet = ProfileSheet.PRIVACY }
-            ),
-            ProfileMenuRow(
-                id = "chats",
-                title = "Chats",
-                subtitle = "Quick reaction ($quickReaction), Saira 10-second companion",
-                icon = Icons.Rounded.ChatBubbleOutline,
-                onClick = { activeSheet = ProfileSheet.CHATS }
+                onClick = { activeSheet = ProfileSheet.ACCOUNT }
             ),
             ProfileMenuRow(
                 id = "notifications",
                 title = "Notifications & Saira",
-                subtitle = "Auto-reply rules, WhatsApp & Messenger assistant",
+                subtitle = "Message tone, call ringtone, vibration · Saira auto-reply",
                 icon = Icons.Rounded.NotificationsNone,
-                onClick = { onNavigateTab(CoreAppTab.SAIRA) }
+                onClick = { activeSheet = ProfileSheet.NOTIFICATIONS }
             ),
             ProfileMenuRow(
                 id = "storage",
@@ -319,6 +299,24 @@ fun ProfileScreen(
                 onClick = { activeSheet = ProfileSheet.HELP }
             ),
             ProfileMenuRow(
+                id = "edit_profile_picture",
+                title = "Edit profile picture",
+                subtitle = "Choose a new photo from your gallery",
+                icon = Icons.Rounded.PhotoCamera,
+                onClick = {
+                    photoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }
+            ),
+            ProfileMenuRow(
+                id = "edit_name",
+                title = "Edit name",
+                subtitle = "Change the name friends see",
+                icon = Icons.Rounded.Edit,
+                onClick = { activeSheet = ProfileSheet.EDIT_NAME }
+            ),
+            ProfileMenuRow(
                 id = "invite",
                 title = "Invite a friend",
                 subtitle = if (effectiveShortId.isNotBlank()) {
@@ -340,11 +338,20 @@ fun ProfileScreen(
                 icon = Icons.Rounded.SystemUpdate,
                 showGreenDot = appUpdate.active,
                 onClick = {
-                    if (appUpdate.active) {
-                        onAppUpdateClick()
-                    } else {
-                        activeSheet = ProfileSheet.HELP
+                    onAppUpdateClick()
+                }
+            ),
+            ProfileMenuRow(
+                id = "logout",
+                title = "Log out",
+                subtitle = "Sign out of your Chatbox account",
+                icon = Icons.AutoMirrored.Rounded.Logout,
+                tint = Color(0xFFD32F2F),
+                onClick = {
+                    runCatching {
+                        com.google.firebase.auth.FirebaseAuth.getInstance().signOut()
                     }
+                    onLogout()
                 }
             )
         )
@@ -411,16 +418,6 @@ fun ProfileScreen(
                                 tint = ChatboxPrimary
                             )
                         }
-                        IconButton(
-                            onClick = { activeSheet = ProfileSheet.EDIT_PROFILE },
-                            modifier = Modifier.testTag("profile_edit_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "Edit profile",
-                                tint = ChatboxPrimary
-                            )
-                        }
                     }
                 }
                 if (searchOpen) {
@@ -462,7 +459,7 @@ fun ProfileScreen(
                     ) {
                         // Thought bubble above avatar
                         Surface(
-                            onClick = { activeSheet = ProfileSheet.EDIT_PROFILE },
+                            onClick = { activeSheet = ProfileSheet.EDIT_ABOUT },
                             shape = RoundedCornerShape(20.dp),
                             color = colors.surface.copy(alpha = 0.94f),
                             border = BorderStroke(1.dp, colors.border),
@@ -515,7 +512,7 @@ fun ProfileScreen(
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 } else {
-                                    MessengerAvatar(label = effectiveName, size = 94.dp)
+                                    MessengerAvatar(label = effectiveName, size = 94.dp, photoUrl = "")
                                 }
                             }
 
@@ -558,13 +555,13 @@ fun ProfileScreen(
                             }
                         }
 
-                        // Name + dropdown chevron (opens Edit Profile)
+                        // Name + chevron (opens the name-only editor)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { activeSheet = ProfileSheet.EDIT_PROFILE }
+                                .clickable { activeSheet = ProfileSheet.EDIT_NAME }
                                 .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
@@ -577,50 +574,14 @@ fun ProfileScreen(
                             )
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "Edit profile",
+                                contentDescription = "Edit name",
                                 tint = ChatboxPrimary,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
 
-                        // Copyable 6-digit Chatbox ID pill
-                        if (effectiveShortId.isNotBlank()) {
-                            Surface(
-                                onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    cm?.setPrimaryClip(ClipData.newPlainText("Chatbox ID", effectiveShortId))
-                                    copiedId = true
-                                    scope.launch {
-                                        delay(1800)
-                                        copiedId = false
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = ChatboxSoftLavender,
-                                border = BorderStroke(1.dp, colors.border),
-                                modifier = Modifier.testTag("profile_copy_id_chip")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "ID: $effectiveShortId",
-                                        fontFamily = FontFamily.Monospace,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = ChatboxPrimary
-                                    )
-                                    Icon(
-                                        imageVector = if (copiedId) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                        contentDescription = "Copy 6-digit Chatbox ID",
-                                        tint = if (copiedId) ChatboxUpdateGreen else ChatboxPrimary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                        } else if (ownProfile == null) {
+                        // ID & Gmail live in Account only (removed from the header).
+                        if (effectiveShortId.isBlank() && ownProfile == null) {
                             TextButton(onClick = onRetryEnsureProfile) {
                                 Text(
                                     text = if (isOnline) "Creating your 6-digit ID…" else "Offline · Tap to sync profile",
@@ -630,15 +591,6 @@ fun ProfileScreen(
                             }
                         }
 
-                        if (!userEmail.isNullOrBlank()) {
-                            Text(
-                                text = userEmail,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkSubtle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
                     }
                 }
             }
@@ -686,63 +638,43 @@ fun ProfileScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
-            }
-
-            if (!searchOpen) {
-                HorizontalDivider(
-                    color = colors.border,
-                    modifier = Modifier.padding(vertical = 8.dp)
-                )
-
-                // "Also in Chatbox" quick shortcuts (like WhatsApp's "Also from Meta" footer)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Text(
-                        text = "Also in Chatbox",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.inkMuted
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        ProfileShortcutBubble(
-                            label = "Chatbox",
-                            icon = Icons.Rounded.ChatBubbleOutline,
-                            onClick = { onNavigateTab(CoreAppTab.CHATBOX) }
-                        )
-                        ProfileShortcutBubble(
-                            label = "Saira AI",
-                            icon = Icons.Rounded.AutoAwesome,
-                            onClick = { onNavigateTab(CoreAppTab.SAIRA) }
-                        )
-                        ProfileShortcutBubble(
-                            label = "Calls",
-                            icon = Icons.Rounded.Phone,
-                            onClick = { onNavigateTab(CoreAppTab.CALLS) }
-                        )
-                        if (isAdmin) {
-                            ProfileShortcutBubble(
-                                label = "Admin",
-                                icon = Icons.Rounded.Shield,
-                                onClick = { onNavigateTab(CoreAppTab.ADMIN) }
+                    if (row.id == "updates") {
+                        androidx.compose.material3.Button(
+                            onClick = row.onClick,
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = ChatboxUpdateGreen),
+                            modifier = Modifier.testTag("profile_update_action_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = "Update",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (appUpdate.active) "আপডেট" else "চেক আপডেট",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium
                             )
                         }
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+            }
+
+            if (!searchOpen) {
+                Spacer(Modifier.height(24.dp))
             }
         }
     }
 
     when (activeSheet) {
         ProfileSheet.NONE -> Unit
-        ProfileSheet.EDIT_PROFILE -> ProfileModalDialog(
+        ProfileSheet.EDIT_ABOUT, ProfileSheet.ACCOUNT, ProfileSheet.EDIT_NAME -> ProfileModalDialog(
+            mode = when (activeSheet) {
+                ProfileSheet.ACCOUNT -> ProfileDialogMode.ACCOUNT
+                ProfileSheet.EDIT_NAME -> ProfileDialogMode.NAME
+                else -> ProfileDialogMode.ABOUT
+            },
             uid = currentUserId,
             email = userEmail,
             fallbackDisplayName = effectiveName,
@@ -768,6 +700,10 @@ fun ProfileScreen(
             oneMinAutoReplyEnabled = oneMinAutoReplyEnabled,
             onQuickReactionChange = onQuickReactionChange,
             onChangeOneMinAutoReply = onChangeOneMinAutoReply,
+            onDismiss = { activeSheet = ProfileSheet.NONE }
+        )
+        ProfileSheet.NOTIFICATIONS -> ProfileNotificationsDialog(
+            onOpenSaira = { onNavigateTab(CoreAppTab.SAIRA) },
             onDismiss = { activeSheet = ProfileSheet.NONE }
         )
         ProfileSheet.STORAGE -> ProfileStorageDialog(
@@ -797,45 +733,6 @@ fun ProfileScreen(
         )
         ProfileSheet.HELP -> ProfileAboutHelpDialog(
             onDismiss = { activeSheet = ProfileSheet.NONE }
-        )
-    }
-}
-
-@Composable
-private fun ProfileShortcutBubble(
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit
-) {
-    val colors = LocalChatboxColors.current
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = Color.White,
-            border = BorderStroke(1.dp, colors.border),
-            modifier = Modifier.size(48.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = ChatboxPrimary,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.inkMuted,
-            maxLines = 1
         )
     }
 }

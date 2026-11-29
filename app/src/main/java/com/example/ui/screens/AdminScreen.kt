@@ -46,7 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.example.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -118,7 +118,7 @@ fun AdminScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var adminTab by remember { mutableStateOf("dashboard") } // "dashboard" | "qeCoder"
+    var adminTab by remember { mutableStateOf("cosmos") } // "cosmos" | "dashboard" | "qeCoder"
     var status by remember { mutableStateOf(AdminAuthStatus.CHECKING) }
     var statusError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -134,6 +134,15 @@ fun AdminScreen(
     var qeApkUrl by remember(appUpdate.downloadUrl) { mutableStateOf(appUpdate.downloadUrl) }
     var currentZipInfo by remember { mutableStateOf<QeLocalReleaseArchive?>(null) }
     var currentZipFile by remember { mutableStateOf<File?>(null) }
+
+    // Mobile-number admins confirm with their password (see verifyAdmin).
+    var passwordRequest by remember { mutableStateOf<kotlinx.coroutines.CompletableDeferred<String?>?>(null) }
+    // Live user numbers for the stats bar + Cosmos (admins only; re-subscribed after a fresh login).
+    var profilesKey by remember { mutableStateOf(0) }
+    val profilesResult by remember(status, profilesKey) {
+        if (status == AdminAuthStatus.OWNER || status == AdminAuthStatus.DELEGATE) sparkAdminRepo.observeAllProfiles()
+        else kotlinx.coroutines.flow.flowOf(null)
+    }.collectAsState(initial = null)
 
     // Delegate access management
     var showDelegates by remember { mutableStateOf(false) }
@@ -177,12 +186,42 @@ fun AdminScreen(
         }
     }
 
+    /** Opens the password box and waits for the admin's answer (null = cancelled). */
+    suspend fun askPassword(): String? {
+        val request = kotlinx.coroutines.CompletableDeferred<String?>()
+        passwordRequest = request
+        return try {
+            request.await()
+        } finally {
+            passwordRequest = null
+        }
+    }
+
+    /**
+     * Fresh admin login for protected writes / reads. Mobile-number accounts confirm with their password
+     * (Google re-login is impossible for them → "[28444] Developer console…"); Gmail accounts use Google.
+     */
+    suspend fun verifyAdmin(force: Boolean): Result<Unit> {
+        if (authRepo.prefersPasswordVerification()) {
+            if (!force && authRepo.isRecentlyAuthenticated()) return Result.success(Unit)
+            val pw = askPassword() ?: return Result.failure(IllegalStateException("যাচাই বাতিল করা হয়েছে।"))
+            return authRepo.reauthenticateWithPassword(pw)
+        }
+        val r = if (force) authRepo.reauthenticateWithGoogle(context) else authRepo.ensureRecentGoogleAuth(context)
+        return r.recoverCatching { e ->
+            if ((e.message ?: "").contains("28444") || (e.cause?.message ?: "").contains("28444")) {
+                throw IllegalStateException("Google যাচাই এই ফোনে খুলছে না। Play Store থেকে Google Play services আপডেট করে আবার চেষ্টা করুন।", e)
+            }
+            throw e
+        }
+    }
+
     suspend fun <T> executeAdminWrite(block: suspend () -> Result<T>): Result<T> {
-        authRepo.ensureRecentGoogleAuth(context).onFailure { return Result.failure(it) }
+        verifyAdmin(force = false).onFailure { return Result.failure(it) }
         val first = block()
         val firstErr = first.exceptionOrNull()
         if (firstErr != null && firstErr.message?.contains("PERMISSION_DENIED", ignoreCase = true) == true) {
-            authRepo.reauthenticateWithGoogle(context).onFailure { return Result.failure(it) }
+            verifyAdmin(force = true).onFailure { return Result.failure(it) }
             return block()
         }
         return first
@@ -194,6 +233,44 @@ fun AdminScreen(
         val existingZip = File(context.filesDir, "qe_releases").listFiles()
             ?.firstOrNull { it.extension.equals("zip", ignoreCase = true) }
         currentZipFile = existingZip
+    }
+
+    passwordRequest?.let { request ->
+        var pw by remember(request) { mutableStateOf("") }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { request.complete(null) },
+            title = { Text("অ্যাডমিন যাচাই") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "নিরাপত্তার জন্য আপনার লগইনের পাসওয়ার্ড দিন (মোবাইল নম্বরের পাসওয়ার্ড)।",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted
+                    )
+                    OutlinedTextField(
+                        value = pw,
+                        onValueChange = { pw = it },
+                        singleLine = true,
+                        label = { Text("পাসওয়ার্ড") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("admin_password_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = pw.isNotBlank(),
+                    onClick = { request.complete(pw) },
+                    modifier = Modifier.testTag("admin_password_confirm")
+                ) { Text("যাচাই করুন") }
+            },
+            dismissButton = {
+                TextButton(onClick = { request.complete(null) }) { Text("বাতিল") }
+            }
+        )
     }
 
     Column(
@@ -233,7 +310,7 @@ fun AdminScreen(
                             color = colors.ink
                         )
                         Text(
-                            text = currentUserEmail ?: "Admin session",
+                            text = currentUserEmail?.takeUnless { it.endsWith("@phone.chatbox.app") } ?: "Admin session",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSubtle,
                             maxLines = 1,
@@ -241,22 +318,24 @@ fun AdminScreen(
                         )
                     }
                 }
+                val usesPassword = remember(currentUserId) { authRepo.prefersPasswordVerification() }
                 OutlinedButton(
                     enabled = !busy && isOnline,
                     onClick = {
                         scope.launch {
                             busy = true
                             feedback = null
-                            authRepo.reauthenticateWithGoogle(context)
+                            verifyAdmin(force = true)
                                 .onSuccess {
                                     if (status == AdminAuthStatus.UNCLAIMED_OWNER && currentUserEmail != null) {
                                         sparkAdminRepo.claimSparkOwnership(currentUserId, currentUserEmail)
                                     }
                                     runAccessCheck()
-                                    feedback = "Google verified! Admin control session refreshed." to false
+                                    profilesKey++
+                                    feedback = "যাচাই সম্পন্ন ✓ — অ্যাডমিন সেশন নতুন হয়েছে।" to false
                                 }
                                 .onFailure { err ->
-                                    feedback = (err.message ?: "Google verification failed.") to true
+                                    feedback = (err.message ?: "যাচাই হয়নি।") to true
                                 }
                             busy = false
                         }
@@ -265,7 +344,7 @@ fun AdminScreen(
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Verify Google")
+                    Text(if (usesPassword) "Verify" else "Verify Google")
                 }
             }
 
@@ -382,7 +461,15 @@ fun AdminScreen(
                     Button(onClick = { runAccessCheck() }) { Text("Retry check") }
                 }
                 AdminAuthStatus.OWNER, AdminAuthStatus.DELEGATE -> {
-                    // Simple 2-tab Admin bar: Dashboard & QE Coder
+                    AdminUserStatsBar(profiles = profilesResult, onRetry = {
+                        scope.launch {
+                            verifyAdmin(force = true)
+                                .onSuccess { profilesKey++ }
+                                .onFailure { feedback = (it.message ?: "যাচাই হয়নি।") to true }
+                        }
+                    })
+
+                    // 3-tab Admin bar: Cosmos (live universe) · Dashboard · QE Coder
                     Surface(
                         color = colors.surface,
                         shape = RoundedCornerShape(16.dp),
@@ -393,61 +480,66 @@ fun AdminScreen(
                             modifier = Modifier.padding(4.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Surface(
-                                onClick = { adminTab = "dashboard" },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (adminTab == "dashboard") ChatboxSoftLavender else Color.Transparent,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("admin_tab_dashboard")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
+                            listOf(
+                                Triple("cosmos", "Cosmos", Icons.Rounded.AutoAwesome),
+                                Triple("dashboard", "Dashboard", Icons.Rounded.Dashboard),
+                                Triple("qeCoder", "QE Coder", Icons.Rounded.FolderZip)
+                            ).forEach { (key, label, icon) ->
+                                val sel = adminTab == key
+                                Surface(
+                                    onClick = { adminTab = key },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (sel) ChatboxSoftLavender else Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag(
+                                            when (key) {
+                                                "dashboard" -> "admin_tab_dashboard"
+                                                "qeCoder" -> "admin_tab_qe_coder"
+                                                else -> "admin_tab_cosmos"
+                                            }
+                                        )
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Dashboard,
-                                        contentDescription = null,
-                                        tint = if (adminTab == "dashboard") ChatboxPrimary else colors.inkMuted,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "Dashboard",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (adminTab == "dashboard") ChatboxPrimary else colors.inkMuted
-                                    )
-                                }
-                            }
-                            Surface(
-                                onClick = { adminTab = "qeCoder" },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (adminTab == "qeCoder") ChatboxSoftLavender else Color.Transparent,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("admin_tab_qe_coder")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.FolderZip,
-                                        contentDescription = null,
-                                        tint = if (adminTab == "qeCoder") ChatboxPrimary else colors.inkMuted,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = "QE Coder",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (adminTab == "qeCoder") ChatboxPrimary else colors.inkMuted
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            icon,
+                                            contentDescription = null,
+                                            tint = if (sel) ChatboxPrimary else colors.inkMuted,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (sel) ChatboxPrimary else colors.inkMuted,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
+
+                    if (adminTab == "cosmos") {
+                        AdminCosmosTab(
+                            currentUserId = currentUserId,
+                            adminName = currentUserEmail?.takeUnless { it.endsWith("@phone.chatbox.app") }
+                                ?.substringBefore('@').orEmpty(),
+                            isOnline = isOnline,
+                            busy = busy,
+                            appearance = appearance,
+                            welcomeBanner = welcomeBanner,
+                            dynamicConfig = dynamicConfig,
+                            sparkAdminRepo = sparkAdminRepo,
+                            profiles = profilesResult?.getOrNull().orEmpty(),
+                            adminWrite = { block -> executeAdminWrite(block) },
+                            onBusy = { busy = it },
+                            onFeedback = { msg, err -> feedback = msg to err }
+                        )
                     }
 
                     if (adminTab == "dashboard") {
@@ -566,6 +658,12 @@ fun AdminScreen(
                                 }
                             }
                         }
+
+                        // "Chatbox coding zip file" QR (auto-updates with every build)
+                        CodingQrCard()
+
+                        // Call relay (TURN) for all users' calls
+                        CallServerSettingsCard(currentUserId = currentUserId)
 
                         // 2. Quick App Controls
                         Card(
@@ -821,7 +919,7 @@ fun AdminScreen(
                                 }
                             }
                         }
-                    } else {
+                    } else if (adminTab == "qeCoder") {
                         // QE Coder Tab: Single Latest ZIP Release Vault + Green Update Publisher
                         Card(
                             shape = RoundedCornerShape(20.dp),

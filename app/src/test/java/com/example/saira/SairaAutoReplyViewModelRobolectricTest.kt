@@ -32,9 +32,33 @@ import java.util.concurrent.atomic.AtomicReference
 class SairaAutoReplyViewModelRobolectricTest {
 
     private lateinit var app: Application
+    companion object {
+        @Volatile private var watchdogStarted = false
+
+        /** CI hang finder: every 45s dump all thread stacks (JVM-wide, outlives sandboxes). */
+        fun startGlobalWatchdog() {
+            if (watchdogStarted) return
+            watchdogStarted = true
+            val dir = System.getProperty("user.dir")
+            Thread {
+                while (true) {
+                    try { Thread.sleep(45_000) } catch (_: InterruptedException) { return@Thread }
+                    val sb = StringBuilder()
+                    Thread.getAllStackTraces().forEach { (t, st) ->
+                        if (t.name.contains("SDK 35 Main", true)) {
+                            sb.append("THREAD ").append(t.name).append(" state=").append(t.state).append('\n')
+                            st.take(55).forEach { sb.append("  at ").append(it.toString()).append('\n') }
+                        }
+                    }
+                    runCatching { java.io.File(dir, "hang-dump.txt").writeText(sb.toString()) }
+                }
+            }.apply { isDaemon = true; name = "hang-watchdog"; start() }
+        }
+    }
 
     @Before
     fun setUp() {
+        startGlobalWatchdog()
         app = ApplicationProvider.getApplicationContext()
         if (FirebaseApp.getApps(app).isEmpty()) {
             FirebaseApp.initializeApp(app) ?: FirebaseApp.initializeApp(
@@ -273,5 +297,46 @@ class SairaAutoReplyViewModelRobolectricTest {
         pumpLooper(300)
         val mayaMessagesAfter = vm.chatboxMessages.value["test_maya"].orEmpty()
         assertFalse(mayaMessagesAfter.drop(mayaBefore).any { it.senderName == "Saira" })
+    }
+
+    @Test
+    fun `incoming message auto reply answers once owner is silent and never answers another saira`() {
+        val vm = ChatboxAppViewModel(app)
+        vm.autoReplyWaitMs = 60L
+        vm.continuationDebounceMs = 30L
+        vm.clockHourProvider = { 19 }
+        vm.onlineOverride = false
+        runSuspendAndAwait {
+            vm.prefs.saveChatboxThreads(
+                listOf(
+                    ChatboxThread(id = "test_rafi", name = "Rafi Khan", shortId = "778899", style = AvatarStyle.PEACH, online = true),
+                    ChatboxThread(id = "test_bot", name = "Bot Friend", shortId = "667788", style = AvatarStyle.LAVENDER, online = true)
+                )
+            )
+        }
+        vm.setOneMinAutoReplyEnabled(true)
+        vm.clearSairaAutoReplyLogs()
+        awaitCondition {
+            vm.oneMinAutoReplyEnabled.value &&
+                vm.chatboxThreads.value.any { it.id == "test_rafi" } &&
+                vm.chatboxThreads.value.any { it.id == "test_bot" }
+        }
+
+        // Friend writes, owner stays silent -> Saira answers for the owner
+        vm.simulateIncomingChatboxMessage("test_rafi", "Kemon acho?", triggerAutoReplyAfterWait = true)
+        awaitCondition {
+            vm.chatboxMessages.value["test_rafi"]?.any { it.senderName == "Saira" } == true
+        }
+
+        // A message written by the other side's Saira must never trigger a reply (no bot loop)
+        val botBefore = vm.chatboxMessages.value["test_bot"].orEmpty().size
+        vm.simulateIncomingChatboxMessage(
+            "test_bot",
+            ChatboxAppViewModel.SAIRA_LIVE_PREFIX + "Hello, owner is busy.",
+            triggerAutoReplyAfterWait = true
+        )
+        awaitCondition { vm.chatboxMessages.value["test_bot"].orEmpty().size >= botBefore + 1 }
+        pumpLooper(250)
+        assertFalse(vm.chatboxMessages.value["test_bot"].orEmpty().any { it.senderName == "Saira" })
     }
 }

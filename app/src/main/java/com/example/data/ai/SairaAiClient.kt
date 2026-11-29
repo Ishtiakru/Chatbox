@@ -21,11 +21,37 @@ object SairaAiClient {
 
     private val geminiProvider = GeminiAiProvider()
 
+    /** Firestore-managed Gemini key pool (hundreds of keys, hot-swappable). */
+    private val keyPool: GeminiKeyPool? by lazy {
+        runCatching {
+            GeminiKeyPool(FirebaseApp.getInstance().applicationContext)
+        }.getOrNull()
+    }
+
+    /**
+     * Primary: pooled direct-REST Gemini (rotates through every key in
+     * settings/aiKeyPool) with the Firebase AI Logic provider as the
+     * in-provider fallback — with zero keys provisioned it behaves exactly
+     * like the old wiring.
+     */
+    private val pooledProvider: AiProvider by lazy {
+        keyPool?.let { PooledGeminiProvider(it, geminiProvider) } ?: geminiProvider
+    }
+
     private val router: AiRouter by lazy {
         AiRouter(
-            primary = geminiProvider,
+            primary = pooledProvider,
             fallback = { currentBackupProvider() },
-            cooldowns = AiCooldownStore()
+            cooldowns = AiCooldownStore(),
+            // Never let a raw AI exception reach the UI: when every provider is
+            // down / exhausted / unconfigured, fall back to a friendly message so
+            // Saira always responds smoothly instead of showing an error.
+            neverThrow = true,
+            coolPrimary = false,
+            safetyNet = { error ->
+                AiDiagnostics.report("chatSafetyNet", error)
+                AiSafeResponses.forError(error)
+            }
         )
     }
 
@@ -38,6 +64,10 @@ object SairaAiClient {
             }
             runCatching {
                 geminiProvider.warmUp(SairaPrompts.chatSystemInstruction)
+            }
+            // Pre-fetch the key pool so the first reply does not pay the read.
+            runCatching {
+                withTimeoutOrNull(8_000L) { keyPool?.availableKeys() }
             }
             runCatching {
                 withTimeoutOrNull(8_000L) {
@@ -65,6 +95,32 @@ object SairaAiClient {
         history: List<AiChatMessage>,
         prompt: String
     ): Flow<String> = router.stream(systemInstruction, history, prompt)
+
+    /**
+     * Saira LOOKS at the pictures (Gemini vision) and answers about what they really show.
+     * Returns "" when no model could analyse them — callers then say so honestly.
+     */
+    suspend fun completeWithImages(
+        systemInstruction: String,
+        history: List<AiChatMessage>,
+        prompt: String,
+        images: List<AiImage>
+    ): String {
+        if (images.isEmpty()) return complete(systemInstruction, history, prompt)
+        val provider = pooledProvider as? PooledGeminiProvider ?: return ""
+        return try {
+            withTimeoutOrNull(VISION_BUDGET_MS) {
+                provider.generateWithImages(systemInstruction, history, prompt, images)
+            }?.trim().orEmpty()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("SairaAiClient", "image analysis failed", e)
+            ""
+        }
+    }
+
+    private const val VISION_BUDGET_MS = 45_000L
 
     suspend fun resetCooldowns() {
         router.resetCooldowns()

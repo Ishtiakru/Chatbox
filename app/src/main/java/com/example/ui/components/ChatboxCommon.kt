@@ -62,10 +62,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.example.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,6 +83,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.runtime.compositionLocalOf
+import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -93,6 +97,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.model.ChatboxConstants
 import com.example.data.model.CustomMenuIconName
@@ -137,6 +142,7 @@ fun ChatboxLogoWithUpdateBadge(
     logoSize: Dp = 36.dp
 ) {
     Row(
+        modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -149,7 +155,7 @@ fun ChatboxLogoWithUpdateBadge(
             shadowElevation = 1.dp
         ) {
             Image(
-                painter = painterResource(R.drawable.chatbox_logo_lavender),
+                painter = painterResource(R.drawable.saira_asset_5733705484_1),
                 contentDescription = stringResource(R.string.app_name),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -208,41 +214,40 @@ fun SairaMetaOrb(
     animate: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "saira_orb")
-    val rotation by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (animate) 1800 else 9000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "orb_rotation"
-    )
-    Canvas(modifier = modifier.size(size)) {
-        val strokeWidth = (this.size.minDimension * 0.14f).coerceAtLeast(2.5f)
-        val radius = (this.size.minDimension - strokeWidth) / 2f
-        rotate(degrees = rotation) {
-            drawCircle(
-                brush = Brush.sweepGradient(
-                    colors = listOf(
-                        MetaOrbPurple,
-                        MetaOrbIndigo,
-                        MetaOrbPink,
-                        MetaOrbCyan,
-                        MetaOrbPurple
-                    )
+    // Saira's logo; a spinning gradient ring shows while she's thinking.
+    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
+        if (animate) {
+            val transition = rememberInfiniteTransition(label = "saira_orb")
+            val rotation by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1400, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
                 ),
-                radius = radius,
-                style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                label = "orb_rotation"
             )
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokeWidth = (this.size.minDimension * 0.08f).coerceAtLeast(2f)
+                rotate(degrees = rotation) {
+                    drawCircle(
+                        brush = Brush.sweepGradient(
+                            colors = listOf(MetaOrbPurple, MetaOrbIndigo, MetaOrbPink, MetaOrbCyan, MetaOrbPurple)
+                        ),
+                        radius = (this.size.minDimension - strokeWidth) / 2f,
+                        style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                    )
+                }
+            }
         }
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0xFFA78BFA), MetaOrbIndigo, MetaOrbCyan),
-                center = Offset(this.size.width * 0.42f, this.size.height * 0.42f),
-                radius = this.size.minDimension * 0.34f
-            ),
-            radius = this.size.minDimension * 0.25f
+        Image(
+            painter = painterResource(R.drawable.saira_ai_icon),
+            contentDescription = "Saira",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(if (animate) size * 0.1f else 0.dp)
+                .clip(CircleShape)
         )
     }
 }
@@ -255,16 +260,25 @@ private val messengerPalettes = listOf(
     listOf(Color(0xFFE0E7FF), Color(0xFFA5B4FC)) to Color(0xFF3730A3)
 )
 
+/** Display name → profile photo link of the user's contacts (fallback when a screen only knows the name). */
+val LocalAvatarPhotos = compositionLocalOf<Map<String, String>> { emptyMap() }
+
+/**
+ * Round avatar: the person's profile photo when there is one, otherwise their initial.
+ * [photoUrl] null → looked up by name in [LocalAvatarPhotos]; "" → always the initial.
+ */
 @Composable
 fun MessengerAvatar(
     label: String,
     size: Dp = 40.dp,
     modifier: Modifier = Modifier,
-    showOnlineDot: Boolean = false
+    showOnlineDot: Boolean = false,
+    photoUrl: String? = null
 ) {
     val clean = label.trim().ifEmpty { "U" }
     val initial = clean.take(1).uppercase()
     val palette = messengerPalettes[(clean.first().code) % messengerPalettes.size]
+    val photo = (photoUrl ?: LocalAvatarPhotos.current[label.trim()]).orEmpty()
     Box(modifier = modifier.size(size)) {
         Box(
             modifier = Modifier
@@ -273,12 +287,26 @@ fun MessengerAvatar(
                 .background(Brush.linearGradient(palette.first)),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = initial,
-                color = palette.second,
-                fontWeight = FontWeight.Bold,
-                fontSize = (size.value * 0.4f).coerceAtLeast(12f).sp
-            )
+            val initialText: @Composable () -> Unit = {
+                Text(
+                    text = initial,
+                    color = palette.second,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = (size.value * 0.4f).coerceAtLeast(12f).sp
+                )
+            }
+            if (photo.isNotBlank()) {
+                SubcomposeAsyncImage(
+                    model = if (photo.startsWith("/")) java.io.File(photo) else photo,
+                    contentDescription = label,
+                    contentScale = ContentScale.Crop,
+                    loading = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { initialText() } },
+                    error = { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { initialText() } },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                initialText()
+            }
         }
         if (showOnlineDot) {
             val dotSize = (size * 0.28f).coerceIn(10.dp, 20.dp)
@@ -289,6 +317,40 @@ fun MessengerAvatar(
                     .clip(CircleShape)
                     .background(Color(0xFF1E8E3E))
                     .border(2.dp, Color.White, CircleShape)
+            )
+        }
+    }
+}
+
+/**
+ * Full-screen photo viewer: black background, image fitted to the screen, tap anywhere to close.
+ * Used by every place a picture is tappable (call screens, chat photos, avatars).
+ */
+@Composable
+fun FullScreenPhotoDialog(
+    photo: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable { onDismiss() },
+            contentAlignment = Alignment.Center
+        ) {
+            AsyncImage(
+                model = if (photo.startsWith("/")) java.io.File(photo) else photo,
+                contentDescription = "Full size photo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
             )
         }
     }
@@ -395,19 +457,23 @@ fun AppUpdateDetailsDialog(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = "NEW UPDATE AVAILABLE",
+                                text = if (appUpdate.active) "NEW UPDATE AVAILABLE" else "UP TO DATE",
                                 color = Color(0xFF15803D),
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                         Text(
-                            text = "Chatbox v${appUpdate.version}",
+                            text = if (appUpdate.active) "Chatbox v${appUpdate.version}" else "Chatbox v${ChatboxConstants.APP_VERSION}",
                             style = MaterialTheme.typography.titleLarge,
                             color = Color(0xFF2A2340)
                         )
                         Text(
-                            text = "Installed version: v${ChatboxConstants.APP_VERSION}",
+                            text = if (appUpdate.active) {
+                                "Installed version: v${ChatboxConstants.APP_VERSION}"
+                            } else {
+                                "আপনি সর্বশেষ ভার্সনেই আছেন। নতুন ভার্সন এলে এখানে সবুজ চিহ্ন দেখাবে।"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF8F89A3)
                         )
@@ -417,7 +483,7 @@ fun AppUpdateDetailsDialog(
                     }
                 }
 
-                if (appUpdate.note.isNotBlank()) {
+                if (appUpdate.active && appUpdate.note.isNotBlank()) {
                     Surface(
                         color = Color(0xFFF7F5FB),
                         shape = RoundedCornerShape(14.dp),
@@ -433,21 +499,46 @@ fun AppUpdateDetailsDialog(
                     }
                 }
 
+                // In-app update: downloads + installs inside Chatbox (no browser/link).
+                val updateScope = rememberCoroutineScope()
+                val updState by com.example.agent.AppSelfUpdater.state.collectAsState()
+                var updMessage by remember { mutableStateOf<String?>(null) }
+                val updBusy = updState == "checking" || updState.startsWith("downloading:") || updState == "installing"
+                if (updBusy || updMessage != null) {
+                    Text(
+                        text = when {
+                            updState.startsWith("downloading:") -> "ডাউনলোড হচ্ছে… ${updState.substringAfter(':')}%"
+                            updState == "checking" -> "নতুন ভার্সন খুঁজছি…"
+                            updState == "installing" -> "ইনস্টল হচ্ছে…"
+                            else -> updMessage.orEmpty()
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF3A3347)
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (appUpdate.active) {
+                        TextButton(onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(effectiveUrl)))
+                            }
+                        }) {
+                            Text("Browser")
+                        }
+                    }
                     TextButton(onClick = onDismiss) {
                         Text("Close")
                     }
                     Spacer(Modifier.width(8.dp))
                     Button(
+                        enabled = !updBusy,
                         onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse(effectiveUrl))
-                                )
+                            updateScope.launch {
+                                updMessage = com.example.agent.AppSelfUpdater.updateToLatest(context)
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = ChatboxUpdateGreen),
@@ -455,11 +546,11 @@ fun AppUpdateDetailsDialog(
                     ) {
                         Icon(
                             Icons.Rounded.Download,
-                            contentDescription = "Download Update",
+                            contentDescription = if (appUpdate.active) "Update now" else "Check for update",
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("Download APK")
+                        Text(if (appUpdate.active) "এখনই আপডেট" else "আপডেট খুঁজুন")
                     }
                 }
             }
@@ -467,8 +558,12 @@ fun AppUpdateDetailsDialog(
     }
 }
 
+/** FULL = everything (old dialog); ACCOUNT = ID + Gmail + phone only; NAME = just the display name. */
+enum class ProfileDialogMode { FULL, ACCOUNT, NAME, ABOUT }
+
 @Composable
 fun ProfileModalDialog(
+    mode: ProfileDialogMode = ProfileDialogMode.FULL,
     uid: String,
     email: String?,
     fallbackDisplayName: String?,
@@ -544,12 +639,22 @@ fun ProfileModalDialog(
                 ) {
                     Column {
                         Text(
-                            text = "Profile",
+                            text = when (mode) {
+                                ProfileDialogMode.ACCOUNT -> "Account"
+                                ProfileDialogMode.NAME -> "Edit name"
+                                ProfileDialogMode.ABOUT -> "About"
+                                ProfileDialogMode.FULL -> "Profile"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White
                         )
                         Text(
-                            text = "Your 6-digit ID & phone discovery",
+                            text = when (mode) {
+                                ProfileDialogMode.ACCOUNT -> "6-digit ID, phone number & Gmail"
+                                ProfileDialogMode.NAME -> "The name friends see"
+                                ProfileDialogMode.ABOUT -> "The status line above your photo"
+                                ProfileDialogMode.FULL -> "Your 6-digit ID & phone discovery"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.85f)
                         )
@@ -576,13 +681,14 @@ fun ProfileModalDialog(
                             .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column(
+                        if (mode == ProfileDialogMode.FULL) Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             MessengerAvatar(
                                 label = displayName.ifBlank { email ?: "U" },
+                                photoUrl = "",
                                 size = 68.dp
                             )
                             Text(
@@ -600,7 +706,7 @@ fun ProfileModalDialog(
                         }
 
                         // 6-digit Chatbox ID card
-                        Surface(
+                        if (mode == ProfileDialogMode.FULL || mode == ProfileDialogMode.ACCOUNT) Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = Color(0xFFF7F5FB),
                             border = BorderStroke(1.dp, Color(0xFFE3DCF2)),
@@ -677,7 +783,30 @@ fun ProfileModalDialog(
                             NoticeBanner(text = msg, isError = isErr)
                         }
 
-                        OutlinedTextField(
+                        if (mode == ProfileDialogMode.ACCOUNT) {
+                            // The Gmail this account signs in with (read-only).
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color(0xFFF7F5FB),
+                                border = BorderStroke(1.dp, Color(0xFFE3DCF2)),
+                                modifier = Modifier.fillMaxWidth().testTag("account_gmail_card")
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                    Text(
+                                        text = "Connected Gmail",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color(0xFF8F89A3)
+                                    )
+                                    Text(
+                                        text = email?.takeIf { it.isNotBlank() } ?: "Not connected",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = Color(0xFF2A2340)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (mode == ProfileDialogMode.FULL || mode == ProfileDialogMode.NAME) OutlinedTextField(
                             value = displayName,
                             onValueChange = { displayName = it.take(ChatboxConstants.MAX_DISPLAY_NAME_LENGTH) },
                             label = { Text("Name") },
@@ -687,7 +816,7 @@ fun ProfileModalDialog(
                                 .testTag("profile_name_input")
                         )
 
-                        OutlinedTextField(
+                        if (mode == ProfileDialogMode.FULL || mode == ProfileDialogMode.ABOUT) OutlinedTextField(
                             value = about,
                             onValueChange = { about = it.take(ChatboxConstants.MAX_ABOUT_LENGTH) },
                             label = { Text("About (WhatsApp-style)") },
@@ -697,7 +826,7 @@ fun ProfileModalDialog(
                                 .testTag("profile_about_input")
                         )
 
-                        Row(
+                        if (mode == ProfileDialogMode.FULL || mode == ProfileDialogMode.ABOUT) Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
@@ -716,10 +845,12 @@ fun ProfileModalDialog(
                             }
                         }
 
-                        OutlinedTextField(
+                        if (mode == ProfileDialogMode.FULL || mode == ProfileDialogMode.ACCOUNT) OutlinedTextField(
                             value = phoneNumber,
                             onValueChange = { phoneNumber = it.take(ChatboxConstants.MAX_PHONE_LENGTH) },
-                            label = { Text("Phone number (optional)") },
+                            label = {
+                                Text(if (mode == ProfileDialogMode.ACCOUNT) "Phone number (friends find you by it)" else "Phone number (optional)")
+                            },
                             placeholder = { Text("+8801XXXXXXXXX") },
                             leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null, tint = ChatboxPrimary) },
                             singleLine = true,
@@ -769,7 +900,7 @@ fun ProfileModalDialog(
                                 },
                                 modifier = Modifier.testTag("profile_save_button")
                             ) {
-                                Text(if (saving) "Saving…" else "Save Profile")
+                                Text(if (saving) "Saving…" else if (mode == ProfileDialogMode.FULL) "Save Profile" else "Save")
                             }
                         }
                     }

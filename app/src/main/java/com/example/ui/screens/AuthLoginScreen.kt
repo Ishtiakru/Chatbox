@@ -35,7 +35,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -54,7 +53,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.example.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -80,8 +79,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.R
+import com.example.ui.components.HoppingLogoWordmark
 import com.example.data.model.WorldLanguages
-import com.example.data.repository.AuthResult
 import com.example.ui.components.NoticeBanner
 import com.example.ui.theme.LoginBg
 import com.example.ui.theme.LoginBrandBlue
@@ -96,11 +95,15 @@ fun AuthLoginScreen(
     selectedLanguageCode: String,
     initialIdentifier: String,
     onLanguageSelected: (String) -> Unit,
-    onBackSkipLogin: () -> Unit,
+    onBackSkipLogin: (() -> Unit)?,
     onLoginWithCredentials: suspend (identifier: String, password: String) -> Result<Unit>,
     onCreateAccount: suspend (fullName: String, identifier: String, password: String) -> Result<Unit>,
-    onResetPassword: suspend (identifier: String, newPassword: String) -> Result<String>,
-    onGoogleSignIn: suspend (Context) -> AuthResult
+    /** Forgot password: the number's new password is saved after the user picks the Gmail linked to it. */
+    onResetPassword: suspend (activityContext: Context, identifier: String, newPassword: String) -> Result<String>,
+    /** Forgot password when the Gmail is not on this phone: email a link to that Gmail. */
+    onSendResetCode: (suspend (gmail: String) -> Result<String>)? = null,
+    /** ...then, after the link was clicked, save the new password. */
+    onResetWithCode: (suspend (identifier: String, gmail: String, newPassword: String) -> Result<String>)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -170,7 +173,7 @@ fun AuthLoginScreen(
                         horizontalArrangement = Arrangement.Start,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
+                        if (onBackSkipLogin != null) IconButton(
                             onClick = onBackSkipLogin,
                             modifier = Modifier.testTag("login_back_button")
                         ) {
@@ -214,29 +217,14 @@ fun AuthLoginScreen(
                         .padding(vertical = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Centered Circular Logo
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.White,
-                        border = BorderStroke(1.2.dp, LoginLogoRing),
-                        modifier = Modifier.size(64.dp)
-                    ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(4.dp)
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.chatbox_logo_lavender),
-                        contentDescription = stringResource(R.string.app_name),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
+                    // The main logo + big "Chatbox" wordmark. The logo itself drops onto the
+                    // "C", hops C→h→a→t→o→x, winks, and jumps back — until the user logs in.
+                    HoppingLogoWordmark(
+                        ringColor = LoginLogoRing,
+                        eyeColor = LoginInkDark
                     )
-                }
-            }
 
-            Spacer(Modifier.height(34.dp))
+                    Spacer(Modifier.height(16.dp))
 
             // Form Inputs + Login CTA + Forgot Password
             Column(
@@ -252,7 +240,7 @@ fun AuthLoginScreen(
                     },
                     placeholder = {
                         Text(
-                            text = "Mobile number or email",
+                            text = "Mobile number",
                             color = LoginInkMuted,
                             fontSize = 15.sp
                         )
@@ -291,7 +279,7 @@ fun AuthLoginScreen(
 
                 AnimatedVisibility(visible = showIdentifierHint) {
                     NoticeBanner(
-                        text = "Enter your mobile number, Gmail/email address, or 6-digit Chatbox ID.",
+                        text = "Account খোলার সময় যে মোবাইল নম্বর আর পাসওয়ার্ড দিয়েছিলেন, সেটা দিয়ে Log in করুন। নতুন হলে \"Create new account\" চাপুন।",
                         modifier = Modifier.testTag("login_identifier_hint_banner")
                     )
                 }
@@ -434,11 +422,15 @@ fun AuthLoginScreen(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier.padding(bottom = 4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AllInclusive,
+                    // Chatbox's own logo (was an ∞ icon that looked like Meta's).
+                    Image(
+                        painter = painterResource(R.drawable.saira_asset_5733705484_1),
                         contentDescription = null,
-                        tint = LoginInkMuted,
-                        modifier = Modifier.size(16.dp)
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .testTag("login_footer_logo")
                     )
                     Text(
                         text = stringResource(R.string.app_name),
@@ -532,6 +524,46 @@ fun AuthLoginScreen(
         var newPassword by remember { mutableStateOf("") }
         var resetError by remember { mutableStateOf<String?>(null) }
         var resetBusy by remember { mutableStateOf(false) }
+        var codeGmail by remember { mutableStateOf("") }
+        var codeSent by remember { mutableStateOf(false) }
+        var codeInfo by remember { mutableStateOf<String?>(null) }
+        val useLink = onSendResetCode != null && onResetWithCode != null
+        fun sendLink(gmail: String) {
+            val send = onSendResetCode ?: return
+            scope.launch {
+                resetBusy = true
+                resetError = null
+                send(gmail)
+                    .onSuccess { codeSent = true; codeInfo = it }
+                    .onFailure { resetError = it.message ?: "আবার চেষ্টা করুন।" }
+                resetBusy = false
+            }
+        }
+        val openChooser: (() -> Unit)? = if (useLink) {
+            rememberDeviceGmailChooser { result ->
+                when (result) {
+                    is DeviceGmailResult.Chosen -> {
+                        codeGmail = result.gmail
+                        codeSent = false
+                        codeInfo = null
+                        sendLink(result.gmail)
+                    }
+                    DeviceGmailResult.Cancelled -> resetError = "একটা Gmail বেছে নিন।"
+                    DeviceGmailResult.Unavailable -> resetError = "ফোনের Gmail তালিকা খুলছে না। নিচে Gmail লিখে লিংক পাঠান।"
+                }
+            }
+        } else null
+        fun finishReset(res: Result<String>) {
+            res.onSuccess { msg ->
+                identifier = resetIdentifier.trim()
+                password = ""
+                infoMessage = msg
+                errorMessage = null
+                showForgotDialog = false
+            }.onFailure { err ->
+                resetError = err.message ?: "Unable to reset password."
+            }
+        }
 
         AlertDialog(
             onDismissRequest = { showForgotDialog = false },
@@ -540,10 +572,16 @@ fun AuthLoginScreen(
             text = {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.testTag("forgot_password_dialog")
+                    modifier = Modifier
+                        .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                        .testTag("forgot_password_dialog")
                 ) {
                     Text(
-                        text = "Enter your mobile number or email and choose a new password.",
+                        text = if (useLink) {
+                            "মোবাইল নম্বর আর নতুন পাসওয়ার্ড দিন। তারপর এই নম্বরে যুক্ত যেকোনো একটা Gmail বেছে নিন — সেই Gmail-এ একটা লিংক যাবে, লিংকে চাপলেই পাসওয়ার্ড বদলানো যাবে।"
+                        } else {
+                            "মোবাইল নম্বর আর নতুন পাসওয়ার্ড দিন। তারপর এই নম্বরে যুক্ত যেকোনো একটা Gmail দিয়ে যাচাই করুন — মিললে পাসওয়ার্ড বদলে যাবে।"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = LoginInkMuted
                     )
@@ -553,7 +591,7 @@ fun AuthLoginScreen(
                             resetIdentifier = it.take(100)
                             resetError = null
                         },
-                        label = { Text("Mobile number or email") },
+                        label = { Text("Mobile number") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -566,7 +604,7 @@ fun AuthLoginScreen(
                             newPassword = it.take(64)
                             resetError = null
                         },
-                        label = { Text("New password") },
+                        label = { Text("New password (কমপক্ষে ৬ অক্ষর)") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         shape = RoundedCornerShape(14.dp),
@@ -575,6 +613,51 @@ fun AuthLoginScreen(
                             .testTag("forgot_new_password_input")
                     )
                     resetError?.let { NoticeBanner(text = it, isError = true) }
+                    if (onSendResetCode != null && onResetWithCode != null) {
+                        Text(
+                            text = "অথবা Gmail লিখুন (ফোনে না থাকলেও চলবে):",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LoginInkMuted
+                        )
+                        OutlinedTextField(
+                            value = codeGmail,
+                            onValueChange = {
+                                codeGmail = it.trim().take(80)
+                                codeSent = false
+                                codeInfo = null
+                                resetError = null
+                            },
+                            label = { Text("আপনার Gmail") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("forgot_code_gmail_input")
+                        )
+                        codeInfo?.let { NoticeBanner(text = it, isError = false) }
+                        OutlinedButton(
+                            enabled = !resetBusy && codeGmail.isNotBlank(),
+                            onClick = {
+                                scope.launch {
+                                    resetBusy = true
+                                    resetError = null
+                                    if (!codeSent) {
+                                        onSendResetCode(codeGmail)
+                                            .onSuccess { codeSent = true; codeInfo = it }
+                                            .onFailure { resetError = it.message ?: "আবার চেষ্টা করুন।" }
+                                    } else {
+                                        finishReset(onResetWithCode(resetIdentifier, codeGmail, newPassword))
+                                    }
+                                    resetBusy = false
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("forgot_code_button")
+                        ) {
+                            Text(if (codeSent) "লিংকে চেপেছি — পাসওয়ার্ড বদলান" else "Gmail-এ লিংক পাঠান")
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -584,22 +667,29 @@ fun AuthLoginScreen(
                     onClick = {
                         scope.launch {
                             resetBusy = true
-                            val res = onResetPassword(resetIdentifier, newPassword)
-                            resetBusy = false
-                            res.onSuccess { msg ->
-                                identifier = resetIdentifier.trim()
-                                password = ""
-                                infoMessage = msg
-                                errorMessage = null
-                                showForgotDialog = false
-                            }.onFailure { err ->
-                                resetError = err.message ?: "Unable to reset password."
+                            if (openChooser != null) {
+                                resetBusy = false
+                                if (codeSent && codeGmail.isNotBlank()) {
+                                    resetBusy = true
+                                    finishReset(onResetWithCode!!.invoke(resetIdentifier, codeGmail, newPassword))
+                                    resetBusy = false
+                                } else {
+                                    openChooser()
+                                }
+                                return@launch
                             }
+                            val res = onResetPassword(context, resetIdentifier, newPassword)
+                            resetBusy = false
+                            finishReset(res)
                         }
                     },
                     modifier = Modifier.testTag("forgot_reset_confirm_button")
                 ) {
-                    Text("Reset password")
+                    if (resetBusy) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    } else {
+                        Text(if (openChooser != null && codeSent) "লিংকে চেপেছি — পাসওয়ার্ড বদলান" else "ফোনের Gmail বেছে নিন")
+                    }
                 }
             },
             dismissButton = {
@@ -626,7 +716,7 @@ fun AuthLoginScreen(
                     modifier = Modifier.testTag("create_account_dialog")
                 ) {
                     Text(
-                        text = "Join Chatbox in seconds with your name, phone number or email.",
+                        text = "নাম, মোবাইল নম্বর আর একটা পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর) দিন। পরে শুধু এই নম্বর আর এই পাসওয়ার্ড দিয়েই Log in করা যাবে।",
                         style = MaterialTheme.typography.bodySmall,
                         color = LoginInkMuted
                     )
@@ -649,7 +739,7 @@ fun AuthLoginScreen(
                             newIdentifier = it.take(100)
                             createError = null
                         },
-                        label = { Text("Mobile number or email") },
+                        label = { Text("Mobile number") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -662,7 +752,7 @@ fun AuthLoginScreen(
                             newPassword = it.take(64)
                             createError = null
                         },
-                        label = { Text("Password") },
+                        label = { Text("Password (কমপক্ষে ৬ অক্ষর)") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         shape = RoundedCornerShape(14.dp),
@@ -670,27 +760,6 @@ fun AuthLoginScreen(
                             .fillMaxWidth()
                             .testTag("create_account_password_input")
                     )
-                    OutlinedButton(
-                        enabled = !createBusy,
-                        onClick = {
-                            scope.launch {
-                                createBusy = true
-                                val res = onGoogleSignIn(context)
-                                createBusy = false
-                                when (res) {
-                                    is AuthResult.Success -> showCreateAccountDialog = false
-                                    is AuthResult.Cancelled -> Unit
-                                    is AuthResult.Failure -> createError = res.message
-                                }
-                            }
-                        },
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("create_account_google_button")
-                    ) {
-                        Text("Continue with Google")
-                    }
                     createError?.let { NoticeBanner(text = it, isError = true) }
                 }
             },
@@ -720,4 +789,5 @@ fun AuthLoginScreen(
             }
         )
     }
+
 }

@@ -11,6 +11,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -26,6 +34,7 @@ import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
@@ -43,12 +52,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.example.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,9 +74,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import com.example.data.model.ChatboxConstants
 import com.example.data.model.ChatboxThread
 import com.example.ui.components.ChatboxSearchField
+import com.example.ui.components.FullScreenPhotoDialog
 import com.example.ui.components.MessengerAvatar
 import com.example.ui.theme.ChatboxPrimary
 import com.example.ui.theme.DmHairlineBorder
@@ -79,97 +95,77 @@ import java.util.Locale
 internal data class ActiveCallTarget(
     val threadId: String,
     val peerName: String,
-    val isVideo: Boolean
+    val isVideo: Boolean,
+    val photoUrl: String? = null
 )
 
 @Composable
 internal fun CallsActiveCallDialog(
     target: ActiveCallTarget,
+    /** false = still ringing; true = callee accepted, timer runs from [connectedAtMs]. */
+    isConnected: Boolean,
+    connectedAtMs: Long,
+    /** Real-time media session; null = signaling-only dialog (local threads / tests). */
+    engine: com.example.call.CallEngine? = null,
     onMarkMissed: () -> Unit,
     onEndCall: (durationLabel: String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /** "More → Message": open this person's chat while the call keeps running. */
+    onOpenChat: () -> Unit = {},
+    /** The other phone confirmed it is ringing: "Calling…" becomes "Ringing…". */
+    peerRinging: Boolean = false
 ) {
-    var elapsedSec by remember(target.threadId, target.isVideo) { mutableIntStateOf(0) }
-    LaunchedEffect(target.threadId, target.isVideo) {
+    // Tick every second: drives the Connected timer and the End-button duration.
+    var tick by remember(target.threadId, connectedAtMs) { mutableIntStateOf(0) }
+    LaunchedEffect(target.threadId, connectedAtMs) {
         while (true) {
             delay(1000)
-            elapsedSec++
+            tick++
         }
     }
-    val statusText = if (elapsedSec < 3) {
+    // Read tick during composition so every tick recomposes the dialog.
+    val now = remember(tick) { System.currentTimeMillis() }
+    val statusText = if (!isConnected) {
         "Ringing…"
     } else {
-        val mins = (elapsedSec - 3) / 60
-        val secs = (elapsedSec - 3) % 60
-        String.format(Locale.US, "Connected · %d:%02d", mins, secs)
+        val totalSec = ((now - connectedAtMs) / 1000L)
+            .toInt().coerceAtLeast(0)
+        val mins = totalSec / 60
+        val secs = totalSec % 60
+        val timer = String.format(Locale.US, "Connected · %d:%02d", mins, secs)
+        if (engine != null) {
+            val media by engine.mediaState.collectAsState()
+            mediaStatusLabel(media, timer)
+        } else timer
+    }
+    val endNow = {
+        val totalSec = if (isConnected) {
+            ((System.currentTimeMillis() - connectedAtMs) / 1000L).toInt().coerceAtLeast(1)
+        } else 1
+        onEndCall(String.format(Locale.US, "%d:%02d", totalSec / 60, totalSec % 60))
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = Color(0xFF1E1930),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("calls_active_call_dialog")
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                MessengerAvatar(
-                    label = target.peerName,
-                    size = 84.dp,
-                    showOnlineDot = true
-                )
-                Text(
-                    text = target.peerName,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-                Text(
-                    text = "${if (target.isVideo) "Video call" else "Audio call"} · $statusText",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.8f)
-                )
-                Row(
-                    modifier = Modifier.padding(top = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = onMarkMissed,
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-                    ) {
-                        Text("Mark missed")
-                    }
-                    Surface(
-                        onClick = {
-                            val mins = (elapsedSec - 3).coerceAtLeast(1) / 60
-                            val secs = (elapsedSec - 3).coerceAtLeast(1) % 60
-                            val dur = String.format(Locale.US, "%d:%02d", mins, secs)
-                            onEndCall(dur)
-                        },
-                        shape = CircleShape,
-                        color = Color(0xFFE53935),
-                        modifier = Modifier
-                            .size(56.dp)
-                            .testTag("calls_dialog_end")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.CallEnd,
-                                contentDescription = "End call",
-                                tint = Color.White
-                            )
-                        }
-                    }
-                }
-            }
-        }
+    // WhatsApp-style full-screen call UI (audio + video). Minimise → small green bar over the app.
+    var minimized by remember(target.threadId) { mutableStateOf(false) }
+    val shownStatus = if (!isConnected) {
+        if (engine != null && peerRinging) "Ringing…" else "Calling…"
+    } else statusText
+    if (minimized) {
+        MinimizedCallBar(peerName = target.peerName, statusText = shownStatus, onReturn = { minimized = false })
+        return
     }
+    WhatsAppCallScreen(
+        peerName = target.peerName,
+        isVideo = target.isVideo,
+        statusText = shownStatus,
+        isConnected = isConnected,
+        engine = engine,
+        photoUrl = target.photoUrl,
+        onEnd = endNow,
+        onMinimize = { minimized = true },
+        onOpenChat = { minimized = true; onOpenChat() },
+        onMarkMissed = onMarkMissed
+    )
 }
 
 @Composable
@@ -885,3 +881,231 @@ private fun ContactCallPickerRow(
         }
     }
 }
+
+/**
+ * Callee side, WhatsApp-style: full screen, big photo, name, and Decline / Accept at the bottom.
+ * Accept can be tapped or swiped up. Back and outside touches are ignored while ringing.
+ */
+@Composable
+internal fun CallsIncomingCallDialog(
+    peerName: String,
+    isVideo: Boolean,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    photoUrl: String? = null
+) {
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnClickOutside = false,
+            dismissOnBackPress = false,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val pulse = androidx.compose.animation.core.rememberInfiniteTransition(label = "ring")
+        val ringScale by pulse.animateFloat(
+            initialValue = 1f,
+            targetValue = 1.35f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                androidx.compose.animation.core.tween(1400),
+                androidx.compose.animation.core.RepeatMode.Restart
+            ),
+            label = "ringScale"
+        )
+        val ringAlpha by pulse.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                androidx.compose.animation.core.tween(1400),
+                androidx.compose.animation.core.RepeatMode.Restart
+            ),
+            label = "ringAlpha"
+        )
+        val hintLift by pulse.animateFloat(
+            initialValue = 0f,
+            targetValue = -10f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                androidx.compose.animation.core.tween(700),
+                androidx.compose.animation.core.RepeatMode.Reverse
+            ),
+            label = "hintLift"
+        )
+        var dots by remember { mutableIntStateOf(1) }
+        LaunchedEffect(Unit) {
+            while (true) {
+                delay(500)
+                dots = dots % 3 + 1
+            }
+        }
+        val photo = (photoUrl ?: com.example.ui.components.LocalAvatarPhotos.current[peerName.trim()]).orEmpty()
+        var fullPhoto by remember { mutableStateOf<String?>(null) }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(Color(0xFF0B3B36), Color(0xFF0B141A), Color(0xFF05090C))
+                    )
+                )
+                .testTag("calls_incoming_call_dialog")
+        ) {
+            // Faded photo behind everything, like WhatsApp. Tap it for the full-screen photo.
+            if (photo.isNotBlank()) {
+                coil.compose.AsyncImage(
+                    model = photo,
+                    contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    alpha = 0.18f,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable { fullPhoto = photo }
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .systemBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (isVideo) Icons.Rounded.Videocam else Icons.Rounded.Call,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isVideo) "Chatbox ভিডিও কল" else "Chatbox অডিও কল",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White.copy(alpha = 0.7f)
+                    )
+                }
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    text = peerName.ifBlank { "Chatbox User" },
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "রিং হচ্ছে" + ".".repeat(dots),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Color.White.copy(alpha = 0.75f)
+                )
+
+                Spacer(Modifier.weight(1f))
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(220.dp)) {
+                    Box(
+                        Modifier
+                            .size(150.dp)
+                            .scale(ringScale)
+                            .clip(CircleShape)
+                            .background(Color(0xFF25D366).copy(alpha = ringAlpha))
+                    )
+                    MessengerAvatar(
+                        label = peerName,
+                        size = 150.dp,
+                        photoUrl = photo.ifBlank { null },
+                        modifier = Modifier.clickable { if (photo.isNotBlank()) fullPhoto = photo }
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+
+                Text(
+                    text = "ধরতে ট্যাপ করুন বা উপরে সোয়াইপ করুন",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.6f)
+                )
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    IncomingCallAction(
+                        label = "কেটে দিন",
+                        color = Color(0xFFF15C6D),
+                        icon = Icons.Rounded.CallEnd,
+                        contentDescription = "Decline",
+                        tag = "calls_decline_button",
+                        onClick = onDecline
+                    )
+                    IncomingCallAction(
+                        label = "ধরুন",
+                        color = Color(0xFF25D366),
+                        icon = if (isVideo) Icons.Rounded.Videocam else Icons.Rounded.Call,
+                        contentDescription = "Accept",
+                        tag = "calls_accept_button",
+                        onClick = onAccept,
+                        swipeUpToFire = true,
+                        idleLift = hintLift
+                    )
+                }
+            }
+        }
+
+        // Tap the photo for the full-screen picture.
+        fullPhoto?.let { FullScreenPhotoDialog(photo = it, onDismiss = { fullPhoto = null }) }
+    }
+}
+
+/** A round call button with a label; [swipeUpToFire] also fires when dragged up far enough. */
+@Composable
+private fun IncomingCallAction(
+    label: String,
+    color: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    tag: String,
+    onClick: () -> Unit,
+    swipeUpToFire: Boolean = false,
+    idleLift: Float = 0f
+) {
+    var drag by remember { mutableStateOf(0f) }
+    var fired by remember { mutableStateOf(false) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val fireAt = with(density) { 110.dp.toPx() }
+    val latestClick by androidx.compose.runtime.rememberUpdatedState(onClick)
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Surface(
+            onClick = { if (!fired) { fired = true; onClick() } },
+            shape = CircleShape,
+            color = color,
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .offset { IntOffset(0, if (swipeUpToFire) (if (drag < 0f) drag else idleLift * density.density).roundToInt() else 0) }
+                .size(68.dp)
+                .then(
+                    if (swipeUpToFire) Modifier.pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (drag <= -fireAt && !fired) { fired = true; latestClick() }
+                                drag = 0f
+                            },
+                            onDragCancel = { drag = 0f },
+                            onVerticalDrag = { change, amount ->
+                                change.consume()
+                                drag = (drag + amount).coerceIn(-fireAt * 1.5f, 0f)
+                            }
+                        )
+                    } else Modifier
+                )
+                .testTag(tag)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = contentDescription, tint = Color.White, modifier = Modifier.size(30.dp))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(label, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelLarge)
+    }
+}
+

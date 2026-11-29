@@ -4,6 +4,8 @@ import android.app.Application
 import android.os.Looper
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -131,7 +133,21 @@ class SairaFeatureSuiteRobolectricTest {
         composeRule.onNodeWithText("New Unlimited Thread").performClick()
         composeRule.waitForIdle()
 
+        // Phone assistant: a typed call request is only carried out after "yes"
+        composeRule.onNodeWithTag("saira_prompt_input").performTextInput("01712345678 নম্বরে কল দাও")
+        composeRule.onNodeWithTag("saira_send_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("saira_phone_confirm").assertIsDisplayed()
+        composeRule.onNodeWithTag("saira_phone_cancel").performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("saira_phone_confirm").assertCountEquals(0)
+
+        // The AI voice system was removed — no voice-mode button any more.
+        composeRule.onAllNodesWithTag("saira_voice_mode_button").assertCountEquals(0)
+
         // Switch to Auto-Reply tab
+        composeRule.onNodeWithTag("saira_menu_button").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("saira_subtab_rules").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("saira_play_protect_status").performScrollTo().assertIsDisplayed()
@@ -151,22 +167,16 @@ class SairaFeatureSuiteRobolectricTest {
         composeRule.waitForIdle()
         awaitCondition { vm.sairaRules.value.any { it.contactName == "Rahima" } }
 
-        // Test auto-reply right in the Live Tester card
-        composeRule.onNodeWithTag("saira_test_sender_input").performScrollTo().performTextClearance()
-        composeRule.onNodeWithTag("saira_test_sender_input").performTextInput("Rahima")
-        composeRule.onNodeWithTag("saira_test_message_input").performScrollTo().performTextClearance()
-        composeRule.onNodeWithTag("saira_test_message_input").performTextInput("Ki koro?")
-        composeRule.onNodeWithTag("saira_test_run_button").performScrollTo().performClick()
+        // The manual "test auto-reply" card was removed from the UI; the
+        // auto-reply engine itself must still answer taught contacts.
+        composeRule.onAllNodesWithTag("saira_test_autoreply_card").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("saira_test_run_button").assertCountEquals(0)
+        val engineResult = runBlocking {
+            vm.testAutoReply("Rahima", SairaPlatform.ANY, "Ki koro?", recordLog = true)
+        }
+        assertTrue("Expected an auto-reply", engineResult.replied && engineResult.replyText.isNotBlank())
+        awaitCondition { vm.sairaAutoReplyLogs.value.isNotEmpty() }
         composeRule.waitForIdle()
-
-        composeRule.waitUntil(timeoutMillis = 3_000) {
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(60, TimeUnit.MILLISECONDS)
-            composeRule.onAllNodesWithTag("saira_test_result_banner").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithTag("saira_test_result_banner").performScrollTo().assertIsDisplayed()
-        composeRule.onAllNodesWithText("একটু পর কল দেব", substring = true).fetchSemanticsNodes().let {
-            assertTrue("Expected taught rule reply in result/log", it.isNotEmpty())
-        }
 
         // Clear logs button works
         composeRule.onNodeWithTag("saira_clear_logs_button").performScrollTo().performClick()
@@ -185,7 +195,8 @@ class SairaFeatureSuiteRobolectricTest {
         composeRule.setContent {
             ChatboxRoot()
         }
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        // the launch intro runs ≈ 2.7 s of animation clock
+        composeRule.waitUntil(timeoutMillis = 12_000) {
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(300, TimeUnit.MILLISECONDS)
             composeRule.mainClock.advanceTimeBy(300)
             composeRule.onAllNodesWithTag("login_back_button").fetchSemanticsNodes().isNotEmpty() ||
@@ -209,19 +220,45 @@ class SairaFeatureSuiteRobolectricTest {
         composeRule.onNodeWithTag("nav_profile").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("profile_screen").assertIsDisplayed()
-        composeRule.onNodeWithTag("profile_row_chats").performScrollTo().performClick()
+        // Admin's layout: no Privacy / Chats rows; Edit picture + Edit name rows; Account = ID, Gmail, phone only.
+        composeRule.onAllNodesWithTag("profile_row_privacy").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("profile_row_chats").assertCountEquals(0)
+        // Header: no ID chip / Gmail / pencil (full editor) — those live in Account only.
+        composeRule.onAllNodesWithTag("profile_copy_id_chip").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("profile_edit_button").assertCountEquals(0)
+        composeRule.onNodeWithTag("profile_status_bubble").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Quick reaction emoji").assertIsDisplayed()
-        composeRule.onNodeWithText("Saira 10-second companion").assertIsDisplayed()
-        composeRule.onNodeWithText("Done").performClick()
+        composeRule.onNodeWithTag("profile_about_input").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("profile_name_input").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("profile_phone_input").assertCountEquals(0)
+        composeRule.onNodeWithText("Close").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("profile_row_edit_profile_picture").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("profile_row_edit_name").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("profile_row_account").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("account_gmail_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("profile_phone_input").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("profile_name_input").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("profile_about_input").assertCountEquals(0)
+        composeRule.onNodeWithText("Close").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("profile_row_edit_name").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("profile_name_input").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("profile_phone_input").assertCountEquals(0)
+        composeRule.onNodeWithText("Close").performClick()
         composeRule.waitForIdle()
 
         // Saira tab -> Auto-Reply card visible
         composeRule.onNodeWithTag("nav_saira").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("saira_menu_button").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("saira_subtab_rules").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("saira_test_autoreply_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("saira_play_protect_status").performScrollTo().assertIsDisplayed()
+        composeRule.onAllNodesWithTag("saira_test_autoreply_card").assertCountEquals(0)
 
         // Back to Chatbox tab
         composeRule.onNodeWithTag("nav_chatbox").performClick()

@@ -38,7 +38,7 @@ sealed interface UiState<out T> {
 }
 
 enum class CoreAppTab {
-    CHATBOX, SAIRA, CALLS, PROFILE, ADMIN
+    SHOP, CHATBOX, SAIRA, CALLS, PROFILE, ADMIN
 }
 
 sealed interface AppTab {
@@ -88,7 +88,8 @@ enum class ChatboxMessageKind {
     MISSED_VIDEO_CALL,
     CALL_COMPLETED,
     IMAGE,
-    VOICE
+    VOICE,
+    VIDEO
 }
 
 @Serializable
@@ -113,7 +114,17 @@ data class ChatboxThread(
     val e2eeVerified: Boolean = false,
     val historyLocked: Boolean = false,
     val historyUnlocked: Boolean = false,
-    val quickReaction: String = ""
+    val quickReaction: String = "",
+    /** Real Firebase uid of the peer (blank = local-only thread). */
+    val peerUid: String = "",
+    /** Firestore conversations/{id} this thread is synced with (blank = local-only). */
+    val conversationId: String = "",
+    /** The peer's public profile photo (https link) — blank = initials. */
+    val photoUrl: String = "",
+    /** Id of the newest message the peer has seen ("live_…") — drives the Seen avatar. */
+    val peerSeenMessageId: String = "",
+    /** When the peer last had Chatbox open (server time, ms); 0 = unknown. Live presence, not chat data. */
+    val lastActiveAtMs: Long = 0L
 )
 
 @Serializable
@@ -127,8 +138,23 @@ data class ChatboxMessage(
     val imageUri: String? = null,
     val audioPath: String? = null,
     val audioDurationMs: Long? = null,
-    val isRestoredHistory: Boolean = false
+    val videoUrl: String? = null,
+    val isRestoredHistory: Boolean = false,
+    /** When the message was sent (ms since epoch); 0 = unknown (older messages — see [messageSentAtMs]). */
+    val sentAtMs: Long = 0L
 )
+
+private val EMBEDDED_MILLIS = Regex("(?<![0-9])(1[5-9][0-9]{11})(?![0-9])")
+
+/**
+ * Send time of [msg]: [ChatboxMessage.sentAtMs], or the millisecond stamp most local ids carry
+ * ("msg_1764345600000_1234", "inc_…", "saira_…", "call_msg_…"); 0 when unknown.
+ */
+fun messageSentAtMs(msg: ChatboxMessage): Long {
+    if (msg.sentAtMs > 0L) return msg.sentAtMs
+    val ms = EMBEDDED_MILLIS.find(msg.id)?.groupValues?.get(1)?.toLongOrNull() ?: return 0L
+    return if (ms <= System.currentTimeMillis() + 86_400_000L) ms else 0L
+}
 
 @Serializable
 data class ChatboxCallEntry(
@@ -169,6 +195,9 @@ data class LocalUserProfile(
     val phoneNumber: String = ""
 )
 
+/** Saira chats stay visible for 12 hours, then disappear automatically. */
+const val SAIRA_CHAT_RETENTION_MS: Long = 12L * 60L * 60L * 1000L
+
 @Serializable
 data class LocalSairaSessionData(
     val id: String,
@@ -191,7 +220,12 @@ data class UserProfile(
     val uid: String = "",
     val displayName: String = "",
     val shortId: String = "",
-    val about: String = ""
+    val about: String = "",
+    val photoUrl: String = "",
+    /** true while Chatbox is open on that person's phone (see [lastActiveAtMs] for staleness). */
+    val online: Boolean = false,
+    /** Server time of their last presence update (ms); 0 = never. */
+    val lastActiveAtMs: Long = 0L
 )
 
 @Keep
@@ -209,7 +243,9 @@ data class Conversation(
     val createdBy: String = "",
     val status: String = "pending",
     @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    /** uid → id of the newest message that participant has seen. */
+    val seen: Map<String, String> = emptyMap()
 )
 
 @Keep
@@ -221,6 +257,7 @@ data class LiveMessage(
     val imageUrl: String? = null,
     val audioUrl: String? = null,
     val audioDurationMs: Long? = null,
+    val videoUrl: String? = null,
     @ServerTimestamp val sentAt: Timestamp? = null,
     val pendingWrites: Boolean = false
 )
@@ -310,7 +347,11 @@ data class AiExchange(
     val id: String,
     val question: String,
     val answer: String,
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    /** Photos the user attached to this question (content:// links, shown in the bubble). */
+    val images: List<String> = emptyList(),
+    /** Pictures Saira made for this answer (e.g. a straightened scan, content:// links). */
+    val answerImages: List<String> = emptyList()
 )
 
 @Keep
@@ -330,3 +371,13 @@ data class SairaCompanionMessage(
     val isFromUser: Boolean,
     val timestampMs: Long
 )
+
+/** Result of searching a phone number / 6-digit ID on the server (WhatsApp-style). */
+sealed interface PeerSearchState {
+    data object Idle : PeerSearchState
+    data object Searching : PeerSearchState
+    data class Found(val profile: UserProfile) : PeerSearchState
+    data class NotFound(val message: String) : PeerSearchState
+    data object NeedsLogin : PeerSearchState
+    data class Failed(val message: String) : PeerSearchState
+}
