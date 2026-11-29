@@ -30,6 +30,13 @@ object SairaNotificationMatcher {
         }
     }
 
+    /** Package names belonging to a platform (used to launch the right app for replying). */
+    fun packagesForPlatform(platform: SairaPlatform): Set<String> = when (platform) {
+        SairaPlatform.WHATSAPP -> WHATSAPP_PACKAGES
+        SairaPlatform.MESSENGER -> MESSENGER_PACKAGES
+        SairaPlatform.ANY -> WHATSAPP_PACKAGES + MESSENGER_PACKAGES
+    }
+
     /**
      * Evaluates whether Saira is permitted to auto-reply to an external notification.
      * Enforces:

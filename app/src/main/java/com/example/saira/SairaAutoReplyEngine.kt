@@ -196,7 +196,7 @@ object SairaAutoReplyEngine {
         val contactKey = "${match.platform.name}::${match.normalizedSender.lowercase()}"
         val mutex = contactMutexes.getOrPut(contactKey) { Mutex() }
 
-        mutex.withLock {
+        val sentOk = mutex.withLock {
             val nowMs = System.currentTimeMillis()
             val prevState = lastContactStates[contactKey]
             val normalizedIncoming = payload.text.trim()
@@ -207,15 +207,15 @@ object SairaAutoReplyEngine {
                 if (normalizedIncoming.equals(prevState.lastSentReply.trim(), ignoreCase = true) &&
                     nowMs - prevState.repliedAtMs < ECHO_SUPPRESS_WINDOW_MS
                 ) {
-                    return@withLock
+                    return false
                 }
                 if (fingerprint == prevState.lastFingerprint) {
-                    return@withLock
+                    return false
                 }
                 if (normalizedIncoming.equals(prevState.lastIncomingText, ignoreCase = true) &&
                     nowMs - prevState.repliedAtMs < DUPLICATE_TEXT_WINDOW_MS
                 ) {
-                    return@withLock
+                    return false
                 }
                 val sinceLastReply = nowMs - prevState.repliedAtMs
                 if (sinceLastReply in 0 until MIN_REPLY_GAP_MS) {
@@ -389,8 +389,9 @@ object SairaAutoReplyEngine {
                     )
                 )
             }
-            return sentOk
+            return@withLock sentOk
         }
+        return sentOk
     }
 
     /**
@@ -404,7 +405,7 @@ object SairaAutoReplyEngine {
         replyText: String
     ): Boolean {
         replyDispatcher?.invoke(context, platform, senderName, replyText)?.let { return it }
-        val pkg = platform.packages.firstOrNull { p ->
+        val pkg = SairaNotificationMatcher.packagesForPlatform(platform).firstOrNull { p ->
             runCatching { context.packageManager.getPackageInfo(p, 0); true }.getOrDefault(false)
         } ?: return false
         if (!SairaAutomation.isReady(context)) {
@@ -573,8 +574,7 @@ object SairaAutoReplyEngine {
 
     private data class RemovedEntry(val firstSeenMs: Long, val removedAtMs: Long)
 
-    companion object {
-        private const val MAX_PHOTOS = 3
+    private const val MAX_PHOTOS = 3
         private const val WAKE_LOCK_TAG = "Chatbox:SairaAutoReplyWakeLock"
         private const val PENDING_WAKE_LOCK_TIMEOUT_MS = 75_000L
         private const val RADIO_WAKE_RETRY_MS = 1_200L
@@ -711,5 +711,4 @@ object SairaAutoReplyEngine {
         }
 
         internal fun packageManagerOf(context: Context): PackageManager = context.packageManager
-    }
 }
