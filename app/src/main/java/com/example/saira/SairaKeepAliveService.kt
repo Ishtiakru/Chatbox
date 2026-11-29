@@ -166,7 +166,10 @@ class SairaKeepAliveService : Service() {
                 // Chatbox Saira (answers Chatbox DMs while I'm away) also needs the process alive.
                 val chatboxSaira = runCatching { prefs.sairaChatboxOneMinEnabled.first() }.getOrDefault(false) &&
                     runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
-                if ((enabled && granted) || chatboxSaira) start(app, fromForeground) else stop(app)
+                // Incoming Chatbox calls also need the process alive (no push server), so
+                // stay on whenever someone is signed in.
+                val signedIn = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
+                if ((enabled && granted) || chatboxSaira || signedIn) start(app, fromForeground) else stop(app)
             }
         }
 
@@ -196,8 +199,8 @@ class SairaKeepAliveService : Service() {
             }
             return builder
                 .setSmallIcon(R.drawable.ic_stat_saira)
-                .setContentTitle("Saira Auto-Reply চালু")
-                .setContentText("আপনি না থাকলে Chatbox, WhatsApp, Messenger-এ আপনার হয়ে উত্তর দেবে")
+                .setContentTitle("Chatbox চালু আছে")
+                .setContentText("অ্যাপ বন্ধ থাকলেও কল এলে রিং হবে · Saira auto-reply প্রস্তুত")
                 .setOngoing(true)
                 .setContentIntent(open)
                 .build()

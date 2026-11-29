@@ -110,10 +110,45 @@ object ChatboxNotifier {
             .setAutoCancel(false)
             .setCategory(Notification.CATEGORY_CALL)
             .setTimeoutAfter(RING_TIMEOUT_MS)
-            .setContentIntent(openAppIntent(context))
+            .setContentIntent(callScreenIntent(context, callKey, answer = false))
+            // Locked / screen off: open the call screen right away, like a phone call.
+            .setFullScreenIntent(callScreenIntent(context, callKey, answer = false), true)
+            .addAction(
+                Notification.Action.Builder(null as android.graphics.drawable.Icon?, "কেটে দিন", declineIntent(context, callKey)).build()
+            )
+            .addAction(
+                Notification.Action.Builder(null as android.graphics.drawable.Icon?, "ধরুন", callScreenIntent(context, callKey, answer = true)).build()
+            )
             .build()
         nm.notify(id, notification)
     }
+
+    /** Intent extras MainActivity reads: show the ringing call / answer it straight away. */
+    const val EXTRA_INCOMING_CALL_ID = "chatbox_incoming_call_id"
+    const val EXTRA_ANSWER_CALL_ID = "chatbox_answer_call_id"
+
+    private fun callScreenIntent(context: Context, callKey: String, answer: Boolean): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EXTRA_INCOMING_CALL_ID, callKey)
+        if (answer) intent.putExtra(EXTRA_ANSWER_CALL_ID, callKey)
+        return PendingIntent.getActivity(
+            context,
+            ("call::$callKey::" + if (answer) "answer" else "show").hashCode(),
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
+    private fun declineIntent(context: Context, callKey: String): PendingIntent =
+        PendingIntent.getBroadcast(
+            context,
+            ("call::$callKey::decline").hashCode(),
+            Intent(context, com.example.call.CallActionReceiver::class.java)
+                .setAction(com.example.call.CallActionReceiver.ACTION_DECLINE)
+                .putExtra(com.example.call.CallActionReceiver.EXTRA_CALL_ID, callKey),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
 
     fun cancelIncomingCall(context: Context, callKey: String) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return

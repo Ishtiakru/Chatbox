@@ -373,7 +373,10 @@ class CallEngine(
             runCatching { eglBase.release() }
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager?.clearCommunicationDevice()
-                audioManager?.mode = previousAudioMode
+                // Never leave the phone in call mode (it made the next ringtone silent / earpiece-only).
+                audioManager?.mode = if (previousAudioMode == AudioManager.MODE_IN_COMMUNICATION) {
+                    AudioManager.MODE_NORMAL
+                } else previousAudioMode
                 audioManager?.isSpeakerphoneOn = previousSpeaker
             }
             capturer = null; videoSource = null; textureHelper = null; pc = null

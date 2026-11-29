@@ -109,7 +109,9 @@ internal fun CallsActiveCallDialog(
     onEndCall: (durationLabel: String) -> Unit,
     onDismiss: () -> Unit,
     /** "More → Message": open this person's chat while the call keeps running. */
-    onOpenChat: () -> Unit = {}
+    onOpenChat: () -> Unit = {},
+    /** The other phone confirmed it is ringing: "Calling…" becomes "Ringing…". */
+    peerRinging: Boolean = false
 ) {
     // Tick every second: drives the Connected timer and the End-button duration.
     var tick by remember(target.threadId, connectedAtMs) { mutableIntStateOf(0) }
@@ -144,7 +146,7 @@ internal fun CallsActiveCallDialog(
     // WhatsApp-style full-screen call UI (audio + video). Minimise → small green bar over the app.
     var minimized by remember(target.threadId) { mutableStateOf(false) }
     val shownStatus = if (!isConnected) {
-        if (engine != null) "Ringing…" else "Calling…"
+        if (engine != null && peerRinging) "Ringing…" else "Calling…"
     } else statusText
     if (minimized) {
         MinimizedCallBar(peerName = target.peerName, statusText = shownStatus, onReturn = { minimized = false })
