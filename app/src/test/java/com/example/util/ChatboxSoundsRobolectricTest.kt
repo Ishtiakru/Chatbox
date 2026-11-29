@@ -39,13 +39,24 @@ class ChatboxSoundsRobolectricTest {
     }
 
     @Test
-    fun customRingtoneAndVibrationApplyToTheCallChannel() {
+    fun customRingtoneAndVibrationAreSavedForTheInAppRinger() {
         val tone = Uri.parse("content://media/internal/audio/media/42")
         ChatboxSounds.setTone(ctx, ChatboxSounds.Kind.CALL, tone)
         ChatboxSounds.setVibrate(ctx, ChatboxSounds.Kind.CALL, false)
-        val ch = nm.getNotificationChannel(ChatboxSounds.channelId(ctx, ChatboxSounds.Kind.CALL))!!
-        assertEquals(tone, ch.sound)
+        // The ringer (IncomingRinger) reads these when a call rings.
+        assertEquals(tone, ChatboxSounds.tone(ctx, ChatboxSounds.Kind.CALL))
+        assertFalse(ChatboxSounds.vibrate(ctx, ChatboxSounds.Kind.CALL))
+        assertEquals("chatbox_calls_v3", ChatboxSounds.channelId(ctx, ChatboxSounds.Kind.CALL))
+    }
+
+    @Test
+    fun incomingCallNotificationIsSilentSoTheRingerDoesNotDoubleRing() {
+        ChatboxNotifier.ensureChannels(ctx)
+        val ch = nm.getNotificationChannel("chatbox_incoming_call_v2")!!
+        assertNull(ch.sound)
         assertFalse(ch.shouldVibrate())
-        assertEquals("chatbox_calls_v3", ch.id)
+        assertEquals(NotificationManager.IMPORTANCE_HIGH, ch.importance)
+        // legacy sound-carrying call channels are removed
+        assertNull(nm.getNotificationChannel("chatbox_calls_v1"))
     }
 }
