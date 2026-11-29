@@ -156,6 +156,27 @@ class GitHubClient(private val token: String?, val repo: String = DEFAULT_REPO) 
         }
     }
 
+    /** Commits on main made after [sha] (newest first, max 10) — what changed since a coding QR. */
+    suspend fun commitsSince(sha: String): Result<List<String>> = call {
+        val o = JSONObject(request("GET", "https://api.github.com/repos/$repo/compare/${encode(sha)}...main").second)
+        val arr = o.optJSONArray("commits") ?: JSONArray()
+        (0 until arr.length()).map { i ->
+            val c = arr.getJSONObject(i)
+            c.optString("sha").take(7) + " " +
+                c.optJSONObject("commit")?.optString("message").orEmpty().lineSequence().first().take(90)
+        }.reversed().take(10)
+    }
+
+    /** Source files (paths) of the code at [ref] — the app's code map for a coding QR. */
+    suspend fun sourcePaths(ref: String): Result<List<String>> = call {
+        val o = JSONObject(request("GET", "https://api.github.com/repos/$repo/git/trees/${encode(ref)}?recursive=1").second)
+        val arr = o.optJSONArray("tree") ?: JSONArray()
+        (0 until arr.length()).mapNotNull { i ->
+            val t = arr.getJSONObject(i)
+            t.optString("path").takeIf { t.optString("type") == "blob" }
+        }
+    }
+
     private suspend fun <T> call(block: () -> T): Result<T> = withContext(Dispatchers.IO) {
         try {
             Result.success(block())

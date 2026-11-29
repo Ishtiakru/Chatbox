@@ -21,6 +21,8 @@ android {
         versionCode = (project.findProperty("chatbox.versionCode") as String?)?.toIntOrNull() ?: 1
         versionName = (project.findProperty("chatbox.versionName") as String?)?.takeIf { it.isNotBlank() } ?: "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Commit this APK was built from (CI sets GITHUB_SHA) — shown in the admin's coding QR.
+        buildConfigField("String", "GIT_SHA", "\"${(System.getenv("GITHUB_SHA") ?: "").take(40)}\"")
     }
 
     signingConfigs {
@@ -139,6 +141,8 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.webrtc.android)
     implementation(libs.okhttp)
+    // QR codes: admin "Chatbox coding" QR + Saira reading QR codes in photos (pure Java).
+    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

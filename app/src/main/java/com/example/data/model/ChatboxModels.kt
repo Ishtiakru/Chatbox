@@ -349,7 +349,9 @@ data class AiExchange(
     val answer: String,
     val isStreaming: Boolean = false,
     /** Photos the user attached to this question (content:// links, shown in the bubble). */
-    val images: List<String> = emptyList()
+    val images: List<String> = emptyList(),
+    /** Pictures Saira made for this answer (e.g. a straightened scan, content:// links). */
+    val answerImages: List<String> = emptyList()
 )
 
 @Keep

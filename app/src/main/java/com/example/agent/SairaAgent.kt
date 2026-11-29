@@ -88,6 +88,8 @@ object SairaAgent {
     private var appContext: Context? = null
     private var watcher: Job? = null
     private var initialized = false
+    /** The code the admin's "Chatbox coding zip file" QR points at (set when he uploads that QR). */
+    @Volatile private var activeCode: com.example.util.CodeQr? = null
 
     fun init(context: Context) {
         if (initialized) return
@@ -223,8 +225,28 @@ object SairaAgent {
         }
     }
 
-    private suspend fun handle(text: String, attachments: List<AgentAttachment>, hooks: AgentHooks) {
+    private suspend fun handle(text: String, rawAttachments: List<AgentAttachment>, hooks: AgentHooks) {
         val brain = ai ?: return
+        // Read every QR code in the attached pictures first. The admin's own coding QR
+        // tells Saira which code (repo/version/commit) to work in; it is not a design picture.
+        val scans = scanQrCodes(rawAttachments)
+        val codeScan = scans.firstNotNullOfOrNull { (a, t) -> com.example.util.CodeQr.parse(t)?.let { a to it } }
+        val attachments = if (codeScan == null) rawAttachments else rawAttachments.filterNot { it === codeScan.first }
+        val otherQr = scans.filter { (_, t) -> com.example.util.CodeQr.parse(t) == null }
+        if (codeScan != null) {
+            activeCode = codeScan.second
+            if (text.isBlank() || attachments.isEmpty() && isJustLookingAtQr(text)) {
+                post(sairaMsg(codeQrSummary(codeScan.second)))
+                return
+            }
+        }
+        val qrNote = buildString {
+            activeCode?.let { append("\n").append(codeContext(it)) }
+            if (otherQr.isNotEmpty()) {
+                append("\nQR codes decoded from the attached pictures: ")
+                append(otherQr.joinToString("; ") { (a, t) -> "${a.name} → \"${t.take(500)}\"" })
+            }
+        }
         val history = _messages.value.takeLast(20).dropLast(1).filter { it.text.isNotBlank() }
             .map { AgentTurn(if (it.fromSaira) "model" else "user", it.text.take(4000)) }
 
@@ -235,7 +257,7 @@ object SairaAgent {
                     history = history,
                     prompt = "Admin: $text\nAttached files: " +
                         (attachments.joinToString { "${it.name} (${it.mimeType})" }.ifEmpty { "none" }) +
-                        "\nGitHub connected: ${_github.value != null}. Running job: ${_job.value?.phase ?: "none"}.",
+                        "\nGitHub connected: ${_github.value != null}. Running job: ${_job.value?.phase ?: "none"}." + qrNote,
                     json = true,
                     maxTokens = 1024,
                     fast = true
@@ -267,7 +289,8 @@ object SairaAgent {
                         else -> "\n\n🔍 সংযুক্ত ছবি দেখে বুঝে নেব কোন জায়গা বদলাতে হবে (ছবিটা অ্যাপে যোগ হবে না)।"
                     }
                     // The coding agent gets the admin's exact words too, so nothing is lost in translation.
-                    val fullInstruction = "Admin's exact words: $text\nSaira's understanding: $instruction"
+                    val fullInstruction = "Admin's exact words: $text\nSaira's understanding: $instruction" +
+                        (activeCode?.let { "\n" + codeContext(it) } ?: "")
                     post(
                         sairaMsg(
                             "আমি অ্যাপে এই পরিবর্তনটা করব:\n“${text.ifBlank { instruction }}”\n($instruction)$imageNote\n\nকোড লিখে, কম্পাইল ও টেস্ট পাস করলে নতুন ভার্সন রিলিজ করে অ্যাপের ভেতরেই বসিয়ে দেব (প্রায় ১০–১৫ মিনিট)। শুরু করব?",
@@ -302,7 +325,7 @@ object SairaAgent {
                     answer(text, history, photos)
                 }
             }
-            else -> answer(text, history, attachments)
+            else -> answer(text + qrNote, history, attachments)
         }
     }
 
@@ -317,6 +340,51 @@ object SairaAgent {
             maxTokens = 8192
         )
         post(sairaMsg(reply))
+    }
+
+    /** (attachment, decoded text) for every attached picture that contains a QR code. */
+    private suspend fun scanQrCodes(attachments: List<AgentAttachment>): List<Pair<AgentAttachment, String>> =
+        kotlinx.coroutines.withContext(Dispatchers.Default) {
+            attachments.filter { it.mimeType.startsWith("image/") }.take(6).mapNotNull { a ->
+                com.example.util.QrCodes.decode(a.bytes)?.let { a to it }
+            }
+        }
+
+    private fun codeContext(c: com.example.util.CodeQr): String =
+        "The admin's \"${com.example.util.CodeQr.TITLE}\" QR identifies the app's source code: repo ${c.repo}, " +
+            "version ${c.version} (build ${c.build})" + (if (c.sha.isNotBlank()) ", commit ${c.sha}" else "") +
+            ", source ZIP ${c.zipUrl}. Work inside exactly this codebase (branch main contains it plus any newer commits — keep those)."
+
+    /** Message-only QR uploads ("eta ki?", "decode koro", "dekho") get the code summary. */
+    internal fun isJustLookingAtQr(text: String): Boolean {
+        val t = text.lowercase().trim()
+        if (t.length > 60) return false
+        val words = listOf("qr", "decode", "scan", "dekho", "dekh", "eta ki", "ki eta", "what", "read", "পড়", "দেখ", "কি", "কী", "স্ক্যান")
+        return words.any { t.contains(it) } && !Regex("update|change|add|fix|kor[oe]? ?d[ae]w|banao|বদল|যোগ|ঠিক|আপডেট").containsMatchIn(t)
+    }
+
+    private suspend fun codeQrSummary(c: com.example.util.CodeQr): String {
+        val client = gh()
+        val files = if (client != null && c.sha.isNotBlank()) client.sourcePaths(c.sha).getOrNull() else null
+        val since = if (client != null && c.sha.isNotBlank()) client.commitsSince(c.sha).getOrNull() else null
+        return buildString {
+            append("🔳 QR কোড পড়েছি — এটা “${com.example.util.CodeQr.TITLE}”।\n")
+            append("• Repo: ${c.repo}\n")
+            append("• ভার্সন: v${c.version} (build ${c.build})\n")
+            if (c.sha.isNotBlank()) append("• Commit: ${c.shortSha}\n")
+            append("• কোড ZIP: ${c.zipUrl}\n")
+            if (files != null) {
+                val kt = files.count { it.endsWith(".kt") }
+                append("• কোডে মোট ${files.size}টা ফাইল (Kotlin $kt টা)\n")
+            }
+            when {
+                since == null -> {}
+                since.isEmpty() -> append("• এটাই সর্বশেষ কোড ✅\n")
+                else -> append("• এর পরে আরও ${since.size}টা নতুন পরিবর্তন হয়েছে:\n" + since.take(5).joinToString("\n") { "   – $it" } + "\n")
+            }
+            if (client == null) append("\nকোডে কাজ করতে Connected → GitHub-এ token দিন।\n")
+            append("\nএখন এই কোডের ভেতরেই কাজ করব — কী আপডেট করতে চান বলুন (যেমন: “লগইন বাটনের রং সবুজ করো”)।")
+        }
     }
 
     fun confirm(messageId: String, accept: Boolean) {
@@ -577,6 +645,7 @@ object SairaAgent {
         - "firebase_report": Firebase / database statistics, number of users, rules status.
         - "rules_deploy": deploy Firestore security rules.
         - "gallery": look at the admin's recent phone photos (count = how many, default 6).
+        A picture holding the admin's "Chatbox coding zip file" QR is only the code's ID (already read for you, see the context) — never treat it as an asset or design reference.
         - "answer": anything else — questions, explanations, reading attached files, advice, writing, research.
         Prefer "live_config" over "app_change" when the request is only one of those live settings.
     """.trimIndent()
