@@ -659,6 +659,9 @@ fun AdminScreen(
                             }
                         }
 
+                        // Call relay (TURN) for all users' calls
+                        CallServerSettingsCard(currentUserId = currentUserId)
+
                         // 2. Quick App Controls
                         Card(
                             shape = RoundedCornerShape(20.dp),

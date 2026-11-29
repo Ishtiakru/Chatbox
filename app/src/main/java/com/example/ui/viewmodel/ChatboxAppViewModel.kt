@@ -115,6 +115,7 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     val prefs = AppPreferencesRepository(application)
     val authRepo = AuthRepository(application)
     val liveChatRepo = LiveChatRepository(application)
+    val callConfigRepo = com.example.data.repository.CallConfigRepository(application)
     val sairaSessionRepo = SairaSessionRepository(application)
     val sparkAdminRepo = SparkAdminRepository(application)
 
@@ -344,6 +345,8 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
 
     // Live (Firestore) DM sync state — declared before init{} (init reads it).
     private var liveConversationsJob: Job? = null
+    /** Keeps [com.example.call.CallIceConfig.turn] in sync with the admin's TURN settings. */
+    private var callConfigJob: Job? = null
     private val liveMessageJobs = ConcurrentHashMap<String, Job>()
     private val liveAcceptedConversations: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /** peerUid → live profile listener (keeps the peer's profile photo up to date). */
@@ -362,10 +365,22 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                     if (ringing) com.example.call.RingbackTone.start() else com.example.call.RingbackTone.stop()
                 }
         }
+        // Callee hears the ringtone (played by the app itself, not only the notification
+        // channel — many phones muted that) until they answer / decline / it's cancelled.
+        viewModelScope.launch {
+            _activeCall
+                .map { it != null && it.isIncoming && it.phase == "ringing" }
+                .distinctUntilChanged()
+                .collect { ringing ->
+                    if (ringing) runCatching { com.example.call.IncomingRinger.start(getApplication()) }
+                    else com.example.call.IncomingRinger.stop()
+                }
+        }
     }
 
     override fun onCleared() {
         com.example.call.RingbackTone.stop()
+        com.example.call.IncomingRinger.stop()
         super.onCleared()
     }
 
@@ -2264,6 +2279,25 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     /** Caller presses audio/video call: local dialog + ringing signal to the peer. */
     fun startCall(threadId: String, peerName: String, isVideo: Boolean) {
         if (_activeCall.value != null) return
+        val thread = chatboxThreads.value.firstOrNull { it.id == threadId }
+        if (thread != null && !thread.isGroup && thread.conversationId.isBlank()) {
+            // A contact that was never linked to a real Chatbox account: the call could
+            // never reach anyone (it used to "ring" forever). Say so instead.
+            runCatching {
+                android.widget.Toast.makeText(
+                    getApplication(),
+                    "$peerName এখনো Chatbox অ্যাকাউন্টের সাথে যুক্ত নন — একবার মেসেজ পাঠিয়ে নিন, তারপর কল করুন।",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+            return
+        }
+        if (currentUser.value == null) {
+            runCatching {
+                android.widget.Toast.makeText(getApplication(), "কল করতে আগে লগইন করুন।", android.widget.Toast.LENGTH_LONG).show()
+            }
+            return
+        }
         val callId = "call_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}"
         _activeCall.value = ActiveChatboxCall(
             callId = callId,
@@ -2276,6 +2310,9 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         )
         startCallEngine(callId, threadId, peerName, isVideo)
         sendCallSig(threadId, callId, "start", isVideo)
+        // Send the WebRTC offer right away, while the other phone rings: when they answer,
+        // only their reply has to travel back, so the call connects in a moment.
+        _callEngine.value?.takeIf { it.callId == callId }?.makeOffer()
         // Nobody answers → stop ringing on our side too and log a missed call.
         viewModelScope.launch {
             delay(ChatboxNotifier.RING_TIMEOUT_MS)
@@ -2325,11 +2362,20 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         if (convId.isBlank()) return
         val encoded = android.util.Base64.encodeToString(sdp.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
         val chunks = encoded.chunked(SDP_CHUNK_CHARS)
-        viewModelScope.launch {
-            chunks.forEachIndexed { i, chunk ->
+        // All chunks go out at once (the receiver reassembles by index) — sending them one
+        // after another, each waiting for the server, added seconds to every call.
+        chunks.forEachIndexed { i, chunk ->
+            viewModelScope.launch {
                 val body = CALL_SIG_PREFIX + "$callId|sdp|${if (isVideo) "1" else "0"}|$kind|$i|${chunks.size}|$chunk"
-                val r = runCatching { liveChatRepo.sendLiveMessage(convId, myUid, body) }
-                if (r.isFailure || r.getOrNull()?.isFailure == true) Log.w(LIVE_TAG, "sdp chunk $i send failed")
+                var ok = false
+                repeat(2) {
+                    if (!ok) {
+                        val r = runCatching { liveChatRepo.sendLiveMessage(convId, myUid, body) }
+                        ok = r.isSuccess && r.getOrNull()?.isSuccess == true
+                        if (!ok) delay(400)
+                    }
+                }
+                if (!ok) Log.w(LIVE_TAG, "sdp chunk $i send failed")
             }
         }
     }
@@ -2427,7 +2473,12 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /** Peer's call signal arrived over the conversation stream. Never shown in chat. */
-    private fun handleCallSig(thread: ChatboxThread, msg: LiveMessage, myUid: String) {
+    private fun handleCallSig(
+        thread: ChatboxThread,
+        msg: LiveMessage,
+        myUid: String,
+        finishedCallIds: Set<String> = emptySet()
+    ) {
         if (thread.isGroup) return
         val payload = msg.body.removePrefix(CALL_SIG_PREFIX)
         val parts = payload.split("|")
@@ -2441,8 +2492,12 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         when (action) {
             "sdp" -> handleCallSdpChunk(cur, callId, payload)
             "start" -> {
-                // Only ring for a fresh invite from the peer (never replay old ones).
-                if (ageMs !in -30_000L..60_000L) return
+                // Only ring for a fresh invite from the peer (never replay old ones). The
+                // window is generous because many phones' clocks are a few minutes off
+                // (that used to silently drop calls); a call that already ended / was
+                // cancelled / answered (a later signal in the stream) never rings.
+                if (!com.example.call.CallSignals.isFreshCallInvite(ageMs)) return
+                if (callId in finishedCallIds) return
                 if (callId in endedCallIds) return
                 if (cur != null) {
                     if (cur.callId != callId) sendCallSig(thread.id, callId, "decline", isVideo)
@@ -2627,6 +2682,19 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     private fun startLiveSync(uid: String) {
         stopLiveSync()
         startLiveSyncJobs(uid)
+        callConfigJob?.cancel()
+        callConfigJob = viewModelScope.launch {
+            while (isActive) {
+                try {
+                    callConfigRepo.observe().collect { com.example.call.CallIceConfig.turn = it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(LIVE_TAG, "call config sync failed; retrying", e)
+                }
+                delay(60_000L)
+            }
+        }
     }
 
     private fun startLiveSyncJobs(uid: String) {
@@ -2899,9 +2967,12 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         // Call signaling rides the same stream: handle peer control messages,
         // never render them in chat and never treat them as chat.
         if (!thread.isGroup) {
+            val finished = com.example.call.CallSignals.finishedCallIds(
+                items.filter { it.body.startsWith(CALL_SIG_PREFIX) }.map { it.body.removePrefix(CALL_SIG_PREFIX) }
+            )
             items.forEach { m ->
                 if (m.senderId != uid && m.body.startsWith(CALL_SIG_PREFIX)) {
-                    runCatching { handleCallSig(thread, m, uid) }
+                    runCatching { handleCallSig(thread, m, uid, finished) }
                 }
             }
         }

@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Incoming Chatbox call: vibrate while ringing (normal permission, auto-granted). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Saira phone assistant: calls, contacts lookup, answering / declining calls. -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />

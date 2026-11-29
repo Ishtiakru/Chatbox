@@ -21,7 +21,14 @@ object ChatboxNotifier {
     const val RING_TIMEOUT_MS = 60_000L
 
     private fun msgChannel(context: Context) = ChatboxSounds.channelId(context, ChatboxSounds.Kind.MESSAGE)
-    private fun callChannel(context: Context) = ChatboxSounds.channelId(context, ChatboxSounds.Kind.CALL)
+    /**
+     * Incoming-call notifications are a SILENT heads-up: the ringtone itself is played by
+     * [com.example.call.IncomingRinger] (many phones muted the channel sound, so calls came in
+     * without ringing). The user's chosen call tone / vibration is still honoured by the ringer.
+     */
+    private const val CALL_CHANNEL = "chatbox_incoming_call_v2"
+    @Suppress("UNUSED_PARAMETER")
+    private fun callChannel(context: Context) = CALL_CHANNEL
 
     /** Creates the channels with the user's chosen tones (Profile → Notifications). */
     fun ensureChannels(context: Context) {
@@ -49,24 +56,21 @@ object ChatboxNotifier {
         }
         val callId = callChannel(context)
         if (nm.getNotificationChannel(callId) == null) {
-            val tone = ChatboxSounds.tone(context, ChatboxSounds.Kind.CALL)
-            val vibrate = ChatboxSounds.vibrate(context, ChatboxSounds.Kind.CALL)
             nm.createNotificationChannel(
-                NotificationChannel(callId, "Calls", NotificationManager.IMPORTANCE_HIGH)
+                NotificationChannel(callId, "Incoming calls", NotificationManager.IMPORTANCE_HIGH)
                     .apply {
-                        description = "Incoming Chatbox calls"
-                        setSound(
-                            tone,
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                .build()
-                        )
+                        description = "Incoming Chatbox calls (the app plays the ringtone)"
+                        setSound(null, null)
+                        enableVibration(false)
                         setBypassDnd(true)
-                        enableVibration(vibrate)
-                        vibrationPattern = if (vibrate) longArrayOf(0, 1000, 500, 1000, 500, 1000) else null
                     }
             )
+        }
+        // Old sound-carrying call channels ("chatbox_calls_vN") would ring a second time.
+        runCatching {
+            nm.notificationChannels
+                .filter { it.id.startsWith(ChatboxSounds.Kind.CALL.channelBase) }
+                .forEach { nm.deleteNotificationChannel(it.id) }
         }
     }
 
@@ -98,21 +102,16 @@ object ChatboxNotifier {
         ensureChannels(context)
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         val id = ("call::$callKey").hashCode()
-        val tone = ChatboxSounds.tone(context, ChatboxSounds.Kind.CALL)
         val notification = Notification.Builder(context, callChannel(context))
             .setSmallIcon(R.drawable.ic_stat_saira)
             .setContentTitle(title)
             .setContentText(body)
-            .setSound(tone)
             .setOngoing(true)
             .setAutoCancel(false)
             .setCategory(Notification.CATEGORY_CALL)
             .setTimeoutAfter(RING_TIMEOUT_MS)
             .setContentIntent(openAppIntent(context))
             .build()
-        // INSISTENT = ringtone + vibration repeat until the notification is cancelled
-        // (accept / decline / caller hangs up / 60 s timeout) — not just one ring.
-        notification.flags = notification.flags or Notification.FLAG_INSISTENT
         nm.notify(id, notification)
     }
 

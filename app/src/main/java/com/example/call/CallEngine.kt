@@ -39,11 +39,12 @@ import org.webrtc.audio.JavaAudioDeviceModule
 /**
  * One real-time audio/video call (WebRTC peer connection).
  *
- * Signaling is non-trickle: each side waits for ICE gathering to finish (or a
- * short timeout) and sends ONE complete SDP (offer / answer) through the
- * existing hidden Firestore call-signal messages, so a call costs only a few
- * Firestore writes. STUN finds direct routes; the public Open Relay TURN
- * servers relay media when both phones sit behind strict mobile-carrier NATs.
+ * Signaling is non-trickle: each side waits briefly for ICE candidates and sends
+ * ONE complete SDP (offer / answer) through the existing hidden Firestore
+ * call-signal messages, so a call costs only a few Firestore writes. The caller
+ * sends its offer while the other phone is still ringing, so answering only
+ * needs one SDP hop. STUN finds direct routes; an admin-configured TURN relay
+ * ([CallIceConfig]) carries media when both phones sit behind strict NATs.
  */
 class CallEngine(
     context: Context,
@@ -85,6 +86,10 @@ class CallEngine(
     private var textureHelper: SurfaceTextureHelper? = null
     @Volatile private var closed = false
     private var remoteDescriptionSet = false
+    private var offerMade = false
+    @Volatile private var haveSrflx = false
+    @Volatile private var haveRelay = false
+    private val turn: TurnServer? = CallIceConfig.turn?.takeIf { it.usable }
 
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var previousAudioMode = AudioManager.MODE_NORMAL
@@ -112,7 +117,7 @@ class CallEngine(
             .createPeerConnectionFactory()
         factory = f
 
-        val config = PeerConnection.RTCConfiguration(iceServers()).apply {
+        val config = PeerConnection.RTCConfiguration(iceServers(turn)).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
         }
         val peer = f.createPeerConnection(config, observer)
@@ -189,9 +194,11 @@ class CallEngine(
 
     // ---------------- signaling ----------------
 
-    /** Caller: build the offer once the callee has accepted. */
+    /** Caller: build the offer (sent while the callee's phone rings). Only once per call. */
     fun makeOffer() = post {
         val peer = pc ?: return@post
+        if (offerMade) return@post
+        offerMade = true
         peer.createOffer(object : SimpleSdpObserver("createOffer") {
             override fun onCreateSuccess(desc: SessionDescription) {
                 peer.setLocalDescription(object : SimpleSdpObserver("setLocal(offer)") {
@@ -235,11 +242,11 @@ class CallEngine(
     private fun sendWhenGathered(kind: String) {
         post {
             val peer = pc ?: return@post
-            val deadline = System.currentTimeMillis() + GATHER_TIMEOUT_MS
-            while (!closed && peer.iceGatheringState() != PeerConnection.IceGatheringState.COMPLETE &&
-                System.currentTimeMillis() < deadline
-            ) {
-                Thread.sleep(100)
+            val start = System.currentTimeMillis()
+            while (!closed && peer.iceGatheringState() != PeerConnection.IceGatheringState.COMPLETE) {
+                val waited = System.currentTimeMillis() - start
+                if (!CallSignals.shouldKeepGathering(waited, haveSrflx, haveRelay, turn != null)) break
+                Thread.sleep(50)
             }
             if (closed) return@post
             val sdp = peer.localDescription?.description ?: return@post
@@ -326,7 +333,11 @@ class CallEngine(
         }
         override fun onIceConnectionReceivingChange(receiving: Boolean) {}
         override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {}
-        override fun onIceCandidate(candidate: IceCandidate) {}
+        override fun onIceCandidate(candidate: IceCandidate) {
+            val sdp = candidate.sdp.orEmpty()
+            if (" typ srflx" in sdp) haveSrflx = true
+            if (" typ relay" in sdp) haveRelay = true
+        }
         override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) {}
         override fun onAddStream(stream: MediaStream) {
             stream.videoTracks.firstOrNull()?.let { if (!closed) _remoteVideo.value = it }
@@ -359,7 +370,7 @@ class CallEngine(
         )
         private const val TAG = "ChatboxCall"
         private const val STREAM_ID = "chatbox_s0"
-        private const val GATHER_TIMEOUT_MS = 5_000L
+
         @Volatile private var initialized = false
 
         private fun ensureInitialized(context: Context) {
@@ -374,18 +385,16 @@ class CallEngine(
             }
         }
 
-        private fun iceServers(): List<PeerConnection.IceServer> = listOf(
-            PeerConnection.IceServer.builder(
-                listOf("stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302")
-            ).createIceServer(),
-            PeerConnection.IceServer.builder("stun:openrelay.metered.ca:80").createIceServer(),
-            PeerConnection.IceServer.builder(
-                listOf(
-                    "turn:openrelay.metered.ca:80",
-                    "turn:openrelay.metered.ca:443",
-                    "turn:openrelay.metered.ca:443?transport=tcp"
+        private fun iceServers(turn: TurnServer?): List<PeerConnection.IceServer> = buildList {
+            add(PeerConnection.IceServer.builder(CallIceConfig.STUN_URLS).createIceServer())
+            if (turn != null && turn.usable) {
+                add(
+                    PeerConnection.IceServer.builder(turn.urls)
+                        .setUsername(turn.username)
+                        .setPassword(turn.password)
+                        .createIceServer()
                 )
-            ).setUsername("openrelayproject").setPassword("openrelayproject").createIceServer()
-        )
+            }
+        }
     }
 }
