@@ -63,7 +63,6 @@ class SairaKeepAliveService : Service() {
 
     override fun onDestroy() {
         isRunning = false
-        handler.removeCallbacks(rebindTick)
         super.onDestroy()
     }
 
