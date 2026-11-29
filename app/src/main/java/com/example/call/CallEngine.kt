@@ -89,7 +89,7 @@ class CallEngine(
     private var offerMade = false
     @Volatile private var haveSrflx = false
     @Volatile private var haveRelay = false
-    private val turn: TurnServer? = CallIceConfig.turn?.takeIf { it.usable }
+    private val turn: TurnServer? = CallIceConfig.effective()
 
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var previousAudioMode = AudioManager.MODE_NORMAL
@@ -373,7 +373,7 @@ class CallEngine(
 
         @Volatile private var initialized = false
 
-        private fun ensureInitialized(context: Context) {
+        internal fun ensureInitialized(context: Context) {
             if (initialized) return
             synchronized(this) {
                 if (initialized) return
@@ -385,9 +385,9 @@ class CallEngine(
             }
         }
 
-        private fun iceServers(turn: TurnServer?): List<PeerConnection.IceServer> = buildList {
+        internal fun iceServers(turn: TurnServer?): List<PeerConnection.IceServer> = buildList {
             add(PeerConnection.IceServer.builder(CallIceConfig.STUN_URLS).createIceServer())
-            if (turn != null && turn.usable) {
+            if (turn != null && turn.urls.isNotEmpty()) {
                 add(
                     PeerConnection.IceServer.builder(turn.urls)
                         .setUsername(turn.username)

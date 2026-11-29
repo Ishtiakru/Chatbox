@@ -2341,6 +2341,7 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun placeCall(threadId: String, peerName: String, isVideo: Boolean) {
+        viewModelScope.launch { runCatching { com.example.call.CallIceConfig.refresh() } }
         val callId = "call_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}"
         _activeCall.value = ActiveChatboxCall(
             callId = callId,
@@ -2741,7 +2742,11 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         callConfigJob = viewModelScope.launch {
             while (isActive) {
                 try {
-                    callConfigRepo.observe().collect { com.example.call.CallIceConfig.turn = it }
+                    callConfigRepo.observe().collect {
+                        com.example.call.CallIceConfig.turn = it
+                        // API-based TURN (metered.ca link): fetch fresh credentials now
+                        if (it?.apiUrl?.isNotBlank() == true) launch { com.example.call.CallIceConfig.refresh() }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

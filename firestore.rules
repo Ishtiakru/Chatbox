@@ -852,7 +852,8 @@ service cloud.firestore {
       allow get: if isSignedIn();
       allow list, delete: if false;
       allow create, update: if isSparkAdmin()
-        && incoming().keys().hasOnly(['turnUrls', 'turnUsername', 'turnPassword', 'updatedBy', 'updatedAt'])
+        && incoming().keys().hasOnly(['turnUrls', 'turnUsername', 'turnPassword', 'turnApiUrl', 'updatedBy', 'updatedAt'])
+        && (!('turnApiUrl' in incoming()) || (incoming().turnApiUrl is string && incoming().turnApiUrl.size() <= 300))
         && incoming().turnUrls is list && incoming().turnUrls.size() <= 6
         && incoming().turnUsername is string && incoming().turnUsername.size() <= 200
         && incoming().turnPassword is string && incoming().turnPassword.size() <= 200

@@ -22,9 +22,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -182,13 +187,21 @@ fun CodingQrCard(modifier: Modifier = Modifier) {
                     enabled = !busy,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF25D366)),
                     modifier = Modifier.testTag("admin_coding_qr_save")
-                ) { Text("⬇ সেভ") }
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("সেভ")
+                }
                 OutlinedButton(
                     onClick = { saveThen(share = true) },
                     enabled = !busy,
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF25D366)),
                     modifier = Modifier.testTag("admin_coding_qr_share")
-                ) { Text("↗ শেয়ার") }
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("শেয়ার")
+                }
             }
         }
     }
