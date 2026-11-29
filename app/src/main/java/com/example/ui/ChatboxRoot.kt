@@ -750,6 +750,19 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
             }
         }
 
+        // "Answer" on the incoming-call notification: answer once the app is open (mic/camera asked first).
+        val answerRequest by viewModel.answerRequest.collectAsState()
+        LaunchedEffect(answerRequest, activeCall?.callId, activeCall?.phase) {
+            val req = answerRequest ?: return@LaunchedEffect
+            val call = activeCall
+            if (call == null || call.callId != req || !call.isIncoming || call.phase != "ringing") {
+                if (call == null || call.callId != req) viewModel.consumeAnswerRequest()
+                return@LaunchedEffect
+            }
+            viewModel.consumeAnswerRequest()
+            withCallPermissions(call.isVideo) { viewModel.acceptCall() }
+        }
+
         // Global call UI: rings on the callee, connected timer on both sides.
         activeCall?.let { call ->
             if (call.isIncoming && call.phase == "ringing") {
@@ -765,6 +778,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                     target = ActiveCallTarget(call.threadId, call.peerName, call.isVideo),
                     isConnected = call.phase == "connected",
                     connectedAtMs = call.connectedAtMs,
+                    peerRinging = call.peerRinging,
                     engine = callEngine?.takeIf { it.callId == call.callId },
                     onMarkMissed = { viewModel.endCall(missed = true) },
                     onEndCall = { durationLabel -> viewModel.endCall(missed = false, durationLabel = durationLabel) },

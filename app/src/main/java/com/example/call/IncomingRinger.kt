@@ -28,6 +28,8 @@ object IncomingRinger {
     private const val TAG = "IncomingRinger"
     private var player: MediaPlayer? = null
     private var vibrator: Vibrator? = null
+    private var focus: android.media.AudioFocusRequest? = null
+    private var focusManager: AudioManager? = null
 
     private val ringAttributes: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
@@ -48,6 +50,7 @@ object IncomingRinger {
                     ?: play(app, Settings.System.DEFAULT_RINGTONE_URI)
                     ?: RingtoneManager.getActualDefaultRingtoneUri(app, RingtoneManager.TYPE_RINGTONE)?.let { play(app, it) }
                 if (player == null) Log.w(TAG, "no playable ringtone")
+                else requestFocus(am)
             }
         }
         if (mode != AudioManager.RINGER_MODE_SILENT && ChatboxSounds.vibrate(app, ChatboxSounds.Kind.CALL)) {
@@ -62,12 +65,29 @@ object IncomingRinger {
             runCatching { p.release() }
         }
         player = null
+        focus?.let { f -> runCatching { focusManager?.abandonAudioFocusRequest(f) } }
+        focus = null
+        focusManager = null
         vibrator?.let { v -> runCatching { v.cancel() } }
         vibrator = null
     }
 
     val isRinging: Boolean
         @Synchronized get() = player != null || vibrator != null
+
+    /** Pause music / videos while the phone rings (resumed when the ringing stops). */
+    private fun requestFocus(am: AudioManager?) {
+        am ?: return
+        runCatching {
+            val req = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(ringAttributes)
+                .setOnAudioFocusChangeListener { }
+                .build()
+            am.requestAudioFocus(req)
+            focus = req
+            focusManager = am
+        }.onFailure { Log.w(TAG, "audio focus failed", it) }
+    }
 
     private fun play(context: Context, uri: Uri): MediaPlayer? {
         val mp = MediaPlayer()

@@ -9,6 +9,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import com.example.ui.ChatboxRoot
 import com.example.util.configureAppCheck
@@ -53,8 +55,43 @@ class MainActivity : ComponentActivity() {
         }
 
         val appViewModel = com.example.util.AppViewModels.chatbox(application)
+        handleCallIntent(intent)
+        // A ringing / running call shows over the lock screen and wakes the display.
+        lifecycleScope.launch {
+            appViewModel.activeCall
+                .map { it != null && (it.isIncoming || it.phase == "connected") }
+                .distinctUntilChanged()
+                .collect { showOverLock(it) }
+        }
         setContent {
             ChatboxRoot(appViewModel)
+        }
+    }
+
+    /** Incoming-call notification tapped (or its full-screen intent fired). */
+    private fun handleCallIntent(intent: Intent?) {
+        intent ?: return
+        val incoming = intent.getStringExtra(com.example.util.ChatboxNotifier.EXTRA_INCOMING_CALL_ID)
+        if (!incoming.isNullOrBlank()) showOverLock(true)
+        val answer = intent.getStringExtra(com.example.util.ChatboxNotifier.EXTRA_ANSWER_CALL_ID)
+        if (!answer.isNullOrBlank()) {
+            com.example.util.AppViewModels.chatbox(application).requestAnswerFromNotification(answer)
+        }
+        intent.removeExtra(com.example.util.ChatboxNotifier.EXTRA_INCOMING_CALL_ID)
+        intent.removeExtra(com.example.util.ChatboxNotifier.EXTRA_ANSWER_CALL_ID)
+    }
+
+    private fun showOverLock(on: Boolean) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(on)
+                setTurnScreenOn(on)
+            } else {
+                @Suppress("DEPRECATION")
+                val flags = android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                if (on) window.addFlags(flags) else window.clearFlags(flags)
+            }
         }
     }
 
@@ -62,6 +99,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         configureAppCheck(this, intent)
+        handleCallIntent(intent)
     }
 
     override fun onResume() {
@@ -70,6 +108,8 @@ class MainActivity : ComponentActivity() {
         // Full edition: (re)start the auto-reply keep-alive while we're in the foreground
         // (always allowed), so it survives recents-clear + screen off afterwards.
         com.example.saira.SairaKeepAliveService.sync(this, fromForeground = true)
+        // Standard edition: keep listening for incoming calls after the app is closed.
+        com.example.call.IncomingCallService.sync(this)
         // Keep a recent location fix cached for screen-off auto-replies.
         lifecycleScope.launch { com.example.saira.SairaLocationHelper.refreshCache(applicationContext) }
     }

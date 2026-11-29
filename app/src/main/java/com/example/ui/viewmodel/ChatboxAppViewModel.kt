@@ -107,7 +107,9 @@ data class ActiveChatboxCall(
     val isIncoming: Boolean,
     /** "ringing" until the callee accepts, then "connected". */
     val phase: String,
-    val connectedAtMs: Long
+    val connectedAtMs: Long,
+    /** Caller side: the other phone confirmed it is really ringing ("Calling…" → "Ringing…"). */
+    val peerRinging: Boolean = false
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -321,6 +323,25 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     // ---------- Call signaling: rides the live-message pipeline (no new rules) ----------
     private val _activeCall = MutableStateFlow<ActiveChatboxCall?>(null)
     val activeCall: StateFlow<ActiveChatboxCall?> = _activeCall.asStateFlow()
+
+    /** "Answer" tapped on the incoming-call notification: the UI answers this call (asks mic/camera first). */
+    private val _answerRequest = MutableStateFlow<String?>(null)
+    val answerRequest: StateFlow<String?> = _answerRequest.asStateFlow()
+
+    fun requestAnswerFromNotification(callId: String) {
+        if (callId.isNotBlank()) _answerRequest.value = callId
+    }
+
+    fun consumeAnswerRequest() {
+        _answerRequest.value = null
+    }
+
+    /** "Decline" tapped on the incoming-call notification. */
+    fun declineCallFromNotification(callId: String) {
+        val call = _activeCall.value ?: return
+        if (callId.isNotBlank() && call.callId != callId) return
+        if (call.isIncoming && call.phase == "ringing") declineCall()
+    }
 
     /** Real audio/video media for the active call (WebRTC); null when no call. */
     private val _callEngine = MutableStateFlow<com.example.call.CallEngine?>(null)
@@ -2576,6 +2597,8 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                         body = "${thread.name} আপনাকে কল করছেন"
                     )
                 }
+                // Tell the caller this phone is really ringing (their screen: "Calling…" → "Ringing…").
+                sendCallSig(thread.id, callId, "ringing", isVideo)
                 // Safety net if the caller's "missed" signal never arrives: stop ringing after 60 s.
                 viewModelScope.launch {
                     delay(ChatboxNotifier.RING_TIMEOUT_MS)
@@ -2585,6 +2608,11 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                         logChatboxCall(still.threadId, still.peerName, still.isVideo, true, "Missed")
                         clearActiveCall()
                     }
+                }
+            }
+            "ringing" -> {
+                if (cur != null && cur.callId == callId && !cur.isIncoming && cur.phase == "ringing" && !cur.peerRinging) {
+                    _activeCall.value = cur.copy(peerRinging = true)
                 }
             }
             "accept" -> {
@@ -2738,6 +2766,10 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     private fun startLiveSync(uid: String) {
         stopLiveSync()
         startLiveSyncJobs(uid)
+        // Signed in: keep listening for calls after the app is closed (only startable from the foreground).
+        if (com.example.util.AppPresence.foreground) {
+            runCatching { com.example.call.IncomingCallService.sync(getApplication()) }
+        }
         callConfigJob?.cancel()
         callConfigJob = viewModelScope.launch {
             while (isActive) {
