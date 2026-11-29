@@ -40,7 +40,7 @@ class Conn:
             self.s.settimeout(3)
             self.addr = (socket.gethostbyname(host), port)
         else:
-            raw = socket.create_connection((host, port), timeout=5)
+            raw = socket.create_connection((socket.gethostbyname(host), port), timeout=5)
             if proto == 'tls':
                 ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
                 raw = ctx.wrap_socket(raw, server_hostname=host)
@@ -104,6 +104,11 @@ def turn(host, port, proto, user, pw):
         return f"FAIL {type(e).__name__}: {e}"
 
 if __name__ == '__main__':
+    for h in ['openrelay.metered.ca', 'freestun.net', 'stun.l.google.com', 'global.relay.metered.ca', 'relay1.expressturn.com']:
+        try:
+            print('DNS', h, sorted({ai[4][0] for ai in socket.getaddrinfo(h, None)}))
+        except Exception as e:
+            print('DNS', h, 'FAIL', e)
     print('STUN google 19302 :', stun('stun.l.google.com', 19302))
     print('STUN openrelay 80 :', stun('openrelay.metered.ca', 80))
     for (h, p, pr, u, pw) in [
