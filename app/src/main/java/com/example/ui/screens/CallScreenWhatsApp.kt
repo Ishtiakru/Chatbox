@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
@@ -77,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.call.CallEngine
+import com.example.ui.components.FullScreenPhotoDialog
 import com.example.ui.components.MessengerAvatar
 import com.example.ui.i18n.Text
 
@@ -102,6 +104,7 @@ internal fun WhatsAppCallScreen(
     statusText: String,
     isConnected: Boolean,
     engine: CallEngine?,
+    photoUrl: String? = null,
     onEnd: () -> Unit,
     onMinimize: () -> Unit,
     onOpenChat: () -> Unit,
@@ -160,7 +163,17 @@ internal fun WhatsAppCallScreen(
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (!showRemoteVideo) {
-                        MessengerAvatar(label = peerName, size = 168.dp, modifier = Modifier.testTag("call_peer_photo"))
+                        var fullPhoto by remember { mutableStateOf<String?>(null) }
+                        val peerPhoto = (photoUrl ?: com.example.ui.components.LocalAvatarPhotos.current[peerName.trim()]).orEmpty()
+                        MessengerAvatar(
+                            label = peerName,
+                            size = 168.dp,
+                            photoUrl = peerPhoto.ifBlank { null },
+                            modifier = Modifier
+                                .testTag("call_peer_photo")
+                                .clickable { if (peerPhoto.isNotBlank()) fullPhoto = peerPhoto }
+                        )
+                        fullPhoto?.let { FullScreenPhotoDialog(photo = it, onDismiss = { fullPhoto = null }) }
                     }
                     if (isVideo && engine != null && local != null && !cameraOff) {
                         Box(

@@ -775,7 +775,12 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                 )
             } else {
                 CallsActiveCallDialog(
-                    target = ActiveCallTarget(call.threadId, call.peerName, call.isVideo),
+                    target = ActiveCallTarget(
+                        threadId = call.threadId,
+                        peerName = call.peerName,
+                        isVideo = call.isVideo,
+                        photoUrl = chatboxThreads.firstOrNull { it.id == call.threadId }?.photoUrl?.ifBlank { null }
+                    ),
                     isConnected = call.phase == "connected",
                     connectedAtMs = call.connectedAtMs,
                     peerRinging = call.peerRinging,

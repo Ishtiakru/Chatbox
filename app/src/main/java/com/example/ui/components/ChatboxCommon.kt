@@ -84,6 +84,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.runtime.compositionLocalOf
+import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -96,6 +97,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.model.ChatboxConstants
 import com.example.data.model.CustomMenuIconName
@@ -315,6 +317,40 @@ fun MessengerAvatar(
                     .clip(CircleShape)
                     .background(Color(0xFF1E8E3E))
                     .border(2.dp, Color.White, CircleShape)
+            )
+        }
+    }
+}
+
+/**
+ * Full-screen photo viewer: black background, image fitted to the screen, tap anywhere to close.
+ * Used by every place a picture is tappable (call screens, chat photos, avatars).
+ */
+@Composable
+fun FullScreenPhotoDialog(
+    photo: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(
+            modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .clickable { onDismiss() },
+            contentAlignment = Alignment.Center
+        ) {
+            AsyncImage(
+                model = if (photo.startsWith("/")) java.io.File(photo) else photo,
+                contentDescription = "Full size photo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
             )
         }
     }
