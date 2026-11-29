@@ -199,6 +199,8 @@ fun ChatboxDmScreen(
     onLogCall: (threadId: String, peerName: String, isVideo: Boolean, isMissed: Boolean, durationLabel: String) -> Unit,
     // 1.0.0.112: call buttons go through the global VM (peer gets a real ring signal).
     onStartCall: (isVideo: Boolean) -> Unit = {},
+    /** Preferred: the call goes to exactly the chat shown on screen. */
+    onStartCallInThread: ((threadId: String, isVideo: Boolean) -> Unit)? = null,
     onAppUpdateClick: () -> Unit,
     onSearchPeer: suspend (String) -> PeerSearchState = { PeerSearchState.Idle },
     onOpenPeer: (UserProfile) -> String = { "" },
@@ -217,6 +219,12 @@ fun ChatboxDmScreen(
 ) {
     val selectedThread = remember(threads, activeThreadId) {
         threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
+    }
+    // The screen may show a fallback chat when no thread is "active"; call THAT chat.
+    val startCallHere: (Boolean) -> Unit = { video ->
+        val shown = selectedThread
+        val direct = onStartCallInThread
+        if (direct != null && shown != null) direct(shown.id, video) else onStartCall(video)
     }
 
     var searchExpanded by remember { mutableStateOf(false) }
@@ -264,8 +272,8 @@ fun ChatboxDmScreen(
             isBlocked = selectedThread.id in blockedThreadIds,
             effectiveQuickReaction = effectiveQuickReaction,
             onClose = { showDetails = false },
-            onStartAudioCall = { onStartCall(false) },
-            onStartVideoCall = { onStartCall(true) },
+            onStartAudioCall = { startCallHere(false) },
+            onStartVideoCall = { startCallHere(true) },
             onOpenPeerProfile = { showPeerProfileDialog = true },
             onToggleMute = { muted -> onToggleMute(selectedThread.id, muted) },
             onMarkAsUnread = {
@@ -375,8 +383,8 @@ fun ChatboxDmScreen(
                             onViewProfile = { showPeerProfileDialog = true },
                             onLearnMoreE2ee = { showE2eeInfoDialog = true },
                             onEnterPin = { showRestorePinDialog = true },
-                            onStartAudioCall = { onStartCall(false) },
-                            onStartVideoCall = { onStartCall(true) },
+                            onStartAudioCall = { startCallHere(false) },
+                            onStartVideoCall = { startCallHere(true) },
                             onSendMessage = { body ->
                                 val now = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
                                 onSendMessage(selectedThread.id, body, now)
@@ -448,8 +456,8 @@ fun ChatboxDmScreen(
                         onViewProfile = { showPeerProfileDialog = true },
                         onLearnMoreE2ee = { showE2eeInfoDialog = true },
                         onEnterPin = { showRestorePinDialog = true },
-                        onStartAudioCall = { onStartCall(false) },
-                        onStartVideoCall = { onStartCall(true) },
+                        onStartAudioCall = { startCallHere(false) },
+                        onStartVideoCall = { startCallHere(true) },
                         onSendMessage = { body ->
                             val now = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
                             onSendMessage(selectedThread.id, body, now)
@@ -551,7 +559,7 @@ fun ChatboxDmScreen(
                     ) {
                         OutlinedButton(onClick = {
                             showPeerProfileDialog = false
-                            onStartCall(false)
+                            startCallHere(false)
                         }) {
                             Icon(Icons.Rounded.Phone, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -559,7 +567,7 @@ fun ChatboxDmScreen(
                         }
                         OutlinedButton(onClick = {
                             showPeerProfileDialog = false
-                            onStartCall(true)
+                            startCallHere(true)
                         }) {
                             Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))

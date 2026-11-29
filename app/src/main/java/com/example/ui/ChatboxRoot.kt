@@ -442,8 +442,15 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                 onToggleBlock = viewModel::toggleThreadBlocked,
                                 onSubmitReport = viewModel::submitThreadReport,
                                 onLogCall = viewModel::logChatboxCall,
+                                onStartCallInThread = { tid, isVideo ->
+                                    val t = chatboxThreads.firstOrNull { it.id == tid }
+                                    if (t != null) {
+                                        val name = dmPeerNicknames[t.id]?.takeIf { it.isNotBlank() } ?: t.name
+                                        withCallPermissions(isVideo) { viewModel.startCall(t.id, name, isVideo) }
+                                    }
+                                },
                                 onStartCall = { isVideo ->
-                                    val t = chatboxThreads.firstOrNull { it.id == activeThreadId }
+                                    val t = chatboxThreads.firstOrNull { it.id == activeThreadId } ?: chatboxThreads.firstOrNull()
                                     if (t != null) {
                                         val name = dmPeerNicknames[t.id]?.takeIf { it.isNotBlank() } ?: t.name
                                         withCallPermissions(isVideo) { viewModel.startCall(t.id, name, isVideo) }
