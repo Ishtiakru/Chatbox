@@ -659,6 +659,9 @@ fun AdminScreen(
                             }
                         }
 
+                        // "Chatbox coding zip file" QR (auto-updates with every build)
+                        CodingQrCard()
+
                         // Call relay (TURN) for all users' calls
                         CallServerSettingsCard(currentUserId = currentUserId)
 

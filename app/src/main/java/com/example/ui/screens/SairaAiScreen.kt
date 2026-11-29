@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -12,6 +13,9 @@ import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import com.example.ui.components.SairaRichText
 import com.example.util.AiImagePrep
+import com.example.util.ImageSaver
+import com.example.util.PhotoFix
+import com.example.util.PhotoFixer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -603,8 +607,35 @@ fun SairaAiScreen(
             val accumulated = StringBuilder()
             var imageFailure: String? = null
             try {
-                withTimeout(if (images.isNotEmpty()) 90_000L else 70_000L) {
-                    if (images.isNotEmpty()) {
+                withTimeout(if (images.isNotEmpty()) 120_000L else 70_000L) {
+                    if (images.isNotEmpty() && PhotoFix.wantsStraighten(question)) {
+                        // "Straighten / scan / enhance this picture": Saira finds the page or the
+                        // tilt, flattens it accurately and improves the quality.
+                        val fixed = images.take(4).mapNotNull { uri ->
+                            PhotoFixer.fix(context, uri) { img ->
+                                SairaAiClient.completeWithImages(
+                                    systemInstruction = "You locate documents and horizons in photos. Reply with JSON only.",
+                                    history = emptyList(),
+                                    prompt = PhotoFix.VISION_PROMPT,
+                                    images = listOf(img)
+                                )
+                            }
+                        }
+                        if (fixed.isNotEmpty()) {
+                            val reply = buildString {
+                                append(if (fixed.size == 1) "✅ ছবিটা সোজা ও পরিষ্কার করে দিয়েছি!\n" else "✅ ${fixed.size}টা ছবি সোজা ও পরিষ্কার করে দিয়েছি!\n")
+                                fixed.forEach { f -> append("• ${f.how} → ${f.width}×${f.height}px, কনট্রাস্ট + শার্পনেস বাড়ানো\n") }
+                                if (fixed.size < images.take(4).size) append("• ${images.take(4).size - fixed.size}টা ছবি খোলা যায়নি\n")
+                                append("📁 গ্যালারির Pictures/Chatbox-এ সেভ হয়েছে। ছবিতে চাপ দিলে খুলবে, নিচে শেয়ারও করতে পারবেন।")
+                            }
+                            accumulated.append(reply)
+                            exchanges = exchanges.map { item ->
+                                if (item.id == exId) item.copy(answer = reply, isStreaming = true, answerImages = fixed.map { it.uri.toString() }) else item
+                            }
+                        } else {
+                            imageFailure = "ছবিটা সোজা করা যায়নি — আরেকবার ছবিটা বেছে নিন।"
+                        }
+                    } else if (images.isNotEmpty()) {
                         // Saira really LOOKS at the photo(s) (Gemini vision via the key pool).
                         val prepared = images.mapNotNull { AiImagePrep.fromUri(context, it) }
                         val reply = if (prepared.isEmpty()) "" else SairaAiClient.completeWithImages(
@@ -1063,6 +1094,32 @@ fun SairaAiScreen(
                                                         .padding(14.dp)
                                                         .testTag("saira_answer_text")
                                                 )
+                                            }
+                                        }
+                                    }
+                                    if (ex.answerImages.isNotEmpty()) {
+                                        ex.answerImages.forEach { img ->
+                                            AsyncImage(
+                                                model = img,
+                                                contentDescription = "Saira-র ঠিক করা ছবি",
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 420.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(colors.surface)
+                                                    .clickable {
+                                                        runCatching {
+                                                            context.startActivity(
+                                                                Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(img), "image/*")
+                                                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                            )
+                                                        }
+                                                    }
+                                                    .testTag("saira_answer_image")
+                                            )
+                                            TextButton(onClick = { ImageSaver.share(context, Uri.parse(img), "Saira AI দিয়ে সোজা করা ছবি", "ছবি শেয়ার করুন") }) {
+                                                Text("↗ ছবিটা শেয়ার করুন", style = MaterialTheme.typography.labelMedium)
                                             }
                                         }
                                     }
