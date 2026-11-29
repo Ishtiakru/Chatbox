@@ -81,6 +81,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import com.example.data.model.ChatboxConstants
 import com.example.data.model.ChatboxThread
 import com.example.ui.components.ChatboxSearchField
+import com.example.ui.components.FullScreenPhotoDialog
 import com.example.ui.components.MessengerAvatar
 import com.example.ui.theme.ChatboxPrimary
 import com.example.ui.theme.DmHairlineBorder
@@ -94,7 +95,8 @@ import java.util.Locale
 internal data class ActiveCallTarget(
     val threadId: String,
     val peerName: String,
-    val isVideo: Boolean
+    val isVideo: Boolean,
+    val photoUrl: String? = null
 )
 
 @Composable
@@ -158,6 +160,7 @@ internal fun CallsActiveCallDialog(
         statusText = shownStatus,
         isConnected = isConnected,
         engine = engine,
+        photoUrl = target.photoUrl,
         onEnd = endNow,
         onMinimize = { minimized = true },
         onOpenChat = { minimized = true; onOpenChat() },
@@ -936,6 +939,7 @@ internal fun CallsIncomingCallDialog(
             }
         }
         val photo = (photoUrl ?: com.example.ui.components.LocalAvatarPhotos.current[peerName.trim()]).orEmpty()
+        var fullPhoto by remember { mutableStateOf<String?>(null) }
 
         Box(
             modifier = Modifier
@@ -947,14 +951,16 @@ internal fun CallsIncomingCallDialog(
                 )
                 .testTag("calls_incoming_call_dialog")
         ) {
-            // Faded photo behind everything, like WhatsApp.
+            // Faded photo behind everything, like WhatsApp. Tap it for the full-screen photo.
             if (photo.isNotBlank()) {
                 coil.compose.AsyncImage(
                     model = photo,
                     contentDescription = null,
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     alpha = 0.18f,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable { fullPhoto = photo }
                 )
             }
             Column(
@@ -1004,7 +1010,12 @@ internal fun CallsIncomingCallDialog(
                             .clip(CircleShape)
                             .background(Color(0xFF25D366).copy(alpha = ringAlpha))
                     )
-                    MessengerAvatar(label = peerName, size = 150.dp, photoUrl = photo.ifBlank { null })
+                    MessengerAvatar(
+                        label = peerName,
+                        size = 150.dp,
+                        photoUrl = photo.ifBlank { null },
+                        modifier = Modifier.clickable { if (photo.isNotBlank()) fullPhoto = photo }
+                    )
                 }
                 Spacer(Modifier.weight(1f))
 
@@ -1040,6 +1051,9 @@ internal fun CallsIncomingCallDialog(
                 }
             }
         }
+
+        // Tap the photo for the full-screen picture.
+        fullPhoto?.let { FullScreenPhotoDialog(photo = it, onDismiss = { fullPhoto = null }) }
     }
 }
 

@@ -1445,6 +1445,7 @@ private fun ChatboxThreadPane(
     var lastHandledSearchSignal by remember(thread.id) { mutableIntStateOf(openSearchSignal) }
     var showStickerTray by remember(thread.id) { mutableStateOf(false) }
     var lightboxImagePath by remember(thread.id) { mutableStateOf<String?>(null) }
+    var avatarLightbox by remember(thread.id) { mutableStateOf<String?>(null) }
     var playingVideoSource by remember(thread.id) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(openSearchSignal, thread.id) {
@@ -1553,7 +1554,10 @@ private fun ChatboxThreadPane(
                         label = shownName,
                         size = 40.dp,
                         showOnlineDot = showOnlineDot,
-                        photoUrl = thread.photoUrl
+                        photoUrl = thread.photoUrl,
+                        modifier = Modifier.clickable {
+                            if (thread.photoUrl.isNotBlank()) avatarLightbox = thread.photoUrl
+                        }
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -1671,7 +1675,10 @@ private fun ChatboxThreadPane(
                             label = shownName,
                             size = 86.dp,
                             showOnlineDot = showOnlineDot,
-                            photoUrl = thread.photoUrl
+                            photoUrl = thread.photoUrl,
+                            modifier = Modifier.clickable {
+                                if (thread.photoUrl.isNotBlank()) avatarLightbox = thread.photoUrl
+                            }
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -2300,32 +2307,20 @@ private fun ChatboxThreadPane(
         ChatVideoPlayerDialog(source = src, onDismiss = { playingVideoSource = null })
     }
 
-    // Photo Lightbox Dialog
+    // Photo Lightbox: full-screen viewer, tap anywhere to close.
     lightboxImagePath?.let { path ->
-        Dialog(onDismissRequest = { lightboxImagePath = null }) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color.Black,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Box(modifier = Modifier.padding(8.dp)) {
-                    AsyncImage(
-                        model = mediaModel(path),
-                        contentDescription = "Full size photo",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 460.dp)
-                    )
-                    IconButton(
-                        onClick = { lightboxImagePath = null },
-                        modifier = Modifier.align(Alignment.TopEnd)
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close photo", tint = Color.White)
-                    }
-                }
-            }
-        }
+        com.example.ui.components.FullScreenPhotoDialog(
+            photo = path,
+            onDismiss = { lightboxImagePath = null }
+        )
+    }
+
+    // Avatar full-screen viewer (tap the peer's photo in the chat header / intro).
+    avatarLightbox?.let { path ->
+        com.example.ui.components.FullScreenPhotoDialog(
+            photo = path,
+            onDismiss = { avatarLightbox = null }
+        )
     }
 }
 
