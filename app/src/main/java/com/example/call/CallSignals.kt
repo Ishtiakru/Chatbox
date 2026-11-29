@@ -2,8 +2,13 @@ package com.example.call
 
 /** Pure helpers for the hidden call-signal messages ("callId|action|video|…"). */
 object CallSignals {
-    /** Accept a call invite up to ±5 min off the server clock (many phone clocks drift). */
-    fun isFreshCallInvite(ageMs: Long): Boolean = ageMs in -300_000L..300_000L
+    /**
+     * Accept a call invite up to ±15 min off the server clock. Bangladesh phones often
+     * run minutes behind/ahead; a ±5 min window silently dropped real calls, so the
+     * window is widened. Calls that already ended are still filtered out by
+     * [finishedCallIds] / [endedCallIds], so a wide window cannot replay old rings.
+     */
+    fun isFreshCallInvite(ageMs: Long): Boolean = ageMs in -900_000L..900_000L
 
     private val FINISHING = setOf("end", "missed", "decline", "accept")
 

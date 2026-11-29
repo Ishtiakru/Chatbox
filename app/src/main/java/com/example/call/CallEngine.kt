@@ -187,8 +187,9 @@ class CallEngine(
     private fun watchAudioRouteApi31(am: AudioManager) {
         runCatching {
             val ml = AudioManager.OnModeChangedListener { mode ->
-                if (!closed && mode != AudioManager.MODE_IN_COMMUNICATION && routeFixes < 20) {
-                    routeFixes++
+                // Always re-apply while the call is live: OEM ROMs silently flip the mode
+                // back to NORMAL (which routes to the loudspeaker) without any usable signal.
+                if (!closed && mode != AudioManager.MODE_IN_COMMUNICATION) {
                     post { if (!closed) applyRoute(_speakerOn.value) }
                 }
             }
@@ -197,8 +198,7 @@ class CallEngine(
             val dl = AudioManager.OnCommunicationDeviceChangedListener { device ->
                 val wantSpeaker = _speakerOn.value
                 val isSpeaker = device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                if (!closed && isSpeaker != wantSpeaker && routeFixes < 20) {
-                    routeFixes++
+                if (!closed && isSpeaker != wantSpeaker) {
                     post { if (!closed) applyRoute(_speakerOn.value) }
                 }
             }
@@ -220,7 +220,12 @@ class CallEngine(
         deviceListener = null
     }
 
-    /** Re-applies the route right after call audio starts (phones change it then). */
+    /**
+     * Re-applies the route right after call audio starts (phones change it then) and
+     * keeps re-applying it periodically while the call is live. Some OEM ROMs silently
+     * move audio to the loudspeaker seconds after connecting without firing the
+     * mode/device listeners, so a one-shot fix is not enough.
+     */
     private fun reapplyRouteSoon() {
         if (executor.isShutdown) return
         routeFixes = 0
@@ -229,6 +234,13 @@ class CallEngine(
                 executor.schedule(Runnable { if (!closed) applyRoute(_speakerOn.value) }, ms, TimeUnit.MILLISECONDS)
             }
         }
+        // Periodic watchdog while connected: catches ROMs that switch to speaker silently.
+        runCatching {
+            executor.scheduleWithFixedDelay(
+                Runnable { if (!closed) applyRoute(_speakerOn.value) },
+                10_000L, 10_000L, TimeUnit.MILLISECONDS
+            )
+        }.onFailure { Log.w(TAG, "route watchdog failed", it) }
     }
 
     /**
@@ -252,8 +264,14 @@ class CallEngine(
                 val current = am.communicationDevice
                 if (target != null) {
                     if (current?.id != target.id) am.setCommunicationDevice(target)
-                } else am.clearCommunicationDevice()
-                if (!speaker && am.isSpeakerphoneOn) am.isSpeakerphoneOn = false
+                } else {
+                    // No earpiece/headset listed (some ROMs hide it): clearing the device can
+                    // leave audio on the loudspeaker, so explicitly turn the speaker off too.
+                    am.clearCommunicationDevice()
+                }
+                // Belt and braces: keep isSpeakerphoneOn in sync on every apply so ROMs that
+                // still honor it (or ignore setCommunicationDevice) route to the earpiece.
+                if (am.isSpeakerphoneOn != speaker) am.isSpeakerphoneOn = speaker
             } else {
                 am.isSpeakerphoneOn = speaker
             }
