@@ -1050,10 +1050,10 @@ internal fun CallsIncomingCallDialog(
                     )
                 }
             }
-        }
 
-        // Tap the photo for the full-screen picture.
-        fullPhoto?.let { FullScreenPhotoDialog(photo = it, onDismiss = { fullPhoto = null }) }
+            // Tap the photo for the full-screen picture (covers the whole dialog).
+            fullPhoto?.let { FullScreenPhotoDialog(photo = it, onDismiss = { fullPhoto = null }) }
+        }
     }
 }
 
