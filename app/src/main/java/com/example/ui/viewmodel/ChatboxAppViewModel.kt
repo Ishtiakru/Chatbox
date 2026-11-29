@@ -397,6 +397,20 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                     else com.example.call.IncomingRinger.stop()
                 }
         }
+        // Ringtone watchdog: some phones drop the MediaPlayer (focus steal, OEM audio
+        // nag) seconds after it starts. While a call is still ringing, restart it if it
+        // stopped on its own, so the callee's phone keeps ringing.
+        viewModelScope.launch {
+            while (true) {
+                delay(4_000L)
+                val call = _activeCall.value
+                if (call != null && call.isIncoming && call.phase == "ringing" &&
+                    !com.example.call.IncomingRinger.isRinging
+                ) {
+                    runCatching { com.example.call.IncomingRinger.start(getApplication()) }
+                }
+            }
+        }
     }
 
     override fun onCleared() {

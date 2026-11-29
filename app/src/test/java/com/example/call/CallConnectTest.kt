@@ -38,8 +38,8 @@ class CallConnectTest {
     @Test
     fun callInvitesSurviveSmallPhoneClockErrors() {
         assertTrue(CallSignals.isFreshCallInvite(0))
-        assertTrue(CallSignals.isFreshCallInvite(-120_000)) // phone clock 2 min behind
-        assertTrue(CallSignals.isFreshCallInvite(150_000))  // phone clock 2.5 min ahead
+        assertTrue(CallSignals.isFreshCallInvite(-600_000)) // phone clock 10 min behind
+        assertTrue(CallSignals.isFreshCallInvite(700_000))  // phone clock ~12 min ahead
         assertFalse(CallSignals.isFreshCallInvite(3_600_000)) // an hour-old invite never rings
     }
 

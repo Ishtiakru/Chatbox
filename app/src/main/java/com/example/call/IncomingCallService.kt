@@ -54,6 +54,20 @@ class IncomingCallService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Recents swipe: restart ourselves so the call listener (and ringtone) survive.
+        super.onTaskRemoved(rootIntent)
+        if (loggedIn()) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(Intent(this, IncomingCallService::class.java))
+                } else {
+                    startService(Intent(this, IncomingCallService::class.java))
+                }
+            }.onFailure { Log.w(TAG, "task-removed restart failed", it) }
+        }
+    }
+
     override fun onDestroy() {
         runCatching { FirebaseAuth.getInstance().removeAuthStateListener(authListener) }
         super.onDestroy()

@@ -38,8 +38,16 @@ object IncomingRinger {
 
     @Synchronized
     fun start(context: Context) {
-        if (player != null || vibrator != null) return
         val app = context.applicationContext
+        // Restart if a previous player died but the reference is still around (focus
+        // steal, OEM audio nag) — otherwise the watchdog could never bring it back.
+        player?.let { p ->
+            if (!runCatching { p.isPlaying }.getOrDefault(false)) {
+                runCatching { p.stop(); p.release() }
+                player = null
+            }
+        }
+        if (player != null || vibrator != null) return
         val am = app.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val mode = am?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
 
