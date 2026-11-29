@@ -6,8 +6,14 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import kotlin.math.abs
 
+// org.json (used to read the vision reply) is real only under Robolectric.
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class PhotoFixTest {
 
     @Test
