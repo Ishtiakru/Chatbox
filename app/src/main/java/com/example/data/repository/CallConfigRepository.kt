@@ -26,25 +26,28 @@ class CallConfigRepository(private val context: Context) {
             val server = TurnServer(
                 urls = CallIceConfig.parseUrls(urls.joinToString("\n")),
                 username = snap?.getString("turnUsername").orEmpty(),
-                password = snap?.getString("turnPassword").orEmpty()
+                password = snap?.getString("turnPassword").orEmpty(),
+                apiUrl = snap?.getString("turnApiUrl").orEmpty().takeIf { it.startsWith("https://") }.orEmpty()
             ).takeIf { it.usable }
             trySend(server)
         }
         awaitClose { reg.remove() }
     }
 
-    suspend fun save(uid: String, urlsText: String, username: String, password: String): Result<Int> = try {
+    suspend fun save(uid: String, urlsText: String, username: String, password: String, apiUrl: String = ""): Result<Int> = try {
         val urls = CallIceConfig.parseUrls(urlsText)
+        val api = apiUrl.trim().takeIf { it.startsWith("https://") }.orEmpty().take(300)
         doc.set(
             mapOf(
                 "turnUrls" to urls,
+                "turnApiUrl" to api,
                 "turnUsername" to username.trim().take(200),
                 "turnPassword" to password.trim().take(200),
                 "updatedBy" to uid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
-        Result.success(urls.size)
+        Result.success(urls.size + if (api.isNotEmpty()) 1 else 0)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
