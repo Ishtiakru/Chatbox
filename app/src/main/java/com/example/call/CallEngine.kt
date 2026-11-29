@@ -157,6 +157,10 @@ class CallEngine(
         _localVideo.value = track
     }
 
+    private var modeListener: Any? = null
+    private var deviceListener: Any? = null
+    @Volatile private var routeFixes = 0
+
     @Suppress("DEPRECATION")
     private fun configureAudio() {
         val am = audioManager ?: return
@@ -166,6 +170,65 @@ class CallEngine(
             am.mode = AudioManager.MODE_IN_COMMUNICATION
         }
         applyRoute(_speakerOn.value)
+        watchAudioRoute(am)
+    }
+
+    /**
+     * Android 12+ silently puts the audio mode back to NORMAL when the app that set
+     * IN_COMMUNICATION has no call audio running for ~6 s — exactly what happens while the
+     * other phone rings. Call audio then starts in NORMAL mode, which plays on the
+     * LOUDSPEAKER. Watch the mode / device and put the earpiece back (a few times at most).
+     */
+    private fun watchAudioRoute(am: AudioManager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) watchAudioRouteApi31(am)
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+    private fun watchAudioRouteApi31(am: AudioManager) {
+        runCatching {
+            val ml = AudioManager.OnModeChangedListener { mode ->
+                if (!closed && mode != AudioManager.MODE_IN_COMMUNICATION && routeFixes < 20) {
+                    routeFixes++
+                    post { if (!closed) applyRoute(_speakerOn.value) }
+                }
+            }
+            am.addOnModeChangedListener(executor, ml)
+            modeListener = ml
+            val dl = AudioManager.OnCommunicationDeviceChangedListener { device ->
+                val wantSpeaker = _speakerOn.value
+                val isSpeaker = device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                if (!closed && isSpeaker != wantSpeaker && routeFixes < 20) {
+                    routeFixes++
+                    post { if (!closed) applyRoute(_speakerOn.value) }
+                }
+            }
+            am.addOnCommunicationDeviceChangedListener(executor, dl)
+            deviceListener = dl
+        }.onFailure { Log.w(TAG, "route watch failed", it) }
+    }
+
+    private fun stopWatchingAudioRoute() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) stopWatchingAudioRouteApi31()
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+    private fun stopWatchingAudioRouteApi31() {
+        val am = audioManager ?: return
+        runCatching { (modeListener as? AudioManager.OnModeChangedListener)?.let { am.removeOnModeChangedListener(it) } }
+        runCatching { (deviceListener as? AudioManager.OnCommunicationDeviceChangedListener)?.let { am.removeOnCommunicationDeviceChangedListener(it) } }
+        modeListener = null
+        deviceListener = null
+    }
+
+    /** Re-applies the route right after call audio starts (phones change it then). */
+    private fun reapplyRouteSoon() {
+        if (executor.isShutdown) return
+        routeFixes = 0
+        for (ms in longArrayOf(0L, 600L, 1_500L, 3_000L, 6_000L)) {
+            runCatching {
+                executor.schedule(Runnable { if (!closed) applyRoute(_speakerOn.value) }, ms, TimeUnit.MILLISECONDS)
+            }
+        }
     }
 
     /**
@@ -177,6 +240,8 @@ class CallEngine(
     private fun applyRoute(speaker: Boolean) {
         val am = audioManager ?: return
         runCatching {
+            // the mode may have been reset to NORMAL (see watchAudioRoute) — calls need IN_COMMUNICATION
+            if (am.mode != AudioManager.MODE_IN_COMMUNICATION) am.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = am.availableCommunicationDevices
                 val target = if (speaker) {
@@ -184,7 +249,10 @@ class CallEngine(
                 } else {
                     devices.firstOrNull { it.type in HEADSET_TYPES } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
                 }
-                if (target != null) am.setCommunicationDevice(target) else am.clearCommunicationDevice()
+                val current = am.communicationDevice
+                if (target != null) {
+                    if (current?.id != target.id) am.setCommunicationDevice(target)
+                } else am.clearCommunicationDevice()
                 if (!speaker && am.isSpeakerphoneOn) am.isSpeakerphoneOn = false
             } else {
                 am.isSpeakerphoneOn = speaker
@@ -288,6 +356,7 @@ class CallEngine(
     fun close() {
         if (closed) return
         closed = true
+        stopWatchingAudioRoute()
         _remoteVideo.value = null
         _localVideo.value = null
         // Small delay so on-screen renderers detach before the GL context goes away.
@@ -329,7 +398,7 @@ class CallEngine(
                 else -> _mediaState.value
             }
             // Some phones reset the route when call audio starts — apply earpiece/speaker again.
-            if (state == PeerConnection.IceConnectionState.CONNECTED) post { if (!closed) applyRoute(_speakerOn.value) }
+            if (state == PeerConnection.IceConnectionState.CONNECTED) reapplyRouteSoon()
         }
         override fun onIceConnectionReceivingChange(receiving: Boolean) {}
         override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {}
