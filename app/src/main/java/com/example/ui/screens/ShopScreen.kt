@@ -2,7 +2,12 @@
 
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.widget.Toast
+import androidx.compose.foundation.text.selection.SelectionContainer
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -47,6 +52,7 @@ import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.LocationOn
@@ -776,6 +782,12 @@ private fun ProductDetail(
                     // 2nd hand: the buyer pays the seller's own bKash / Nagad (or cash on delivery).
                     val methods = ShopRules.paymentOptions(product, ShopConfig())
                     Text("💳 " + methods.joinToString(" · ") { it.label }, fontSize = 12.sp, color = ShopMuted)
+                    if (product.sellerBkash.isNotBlank()) {
+                        CopyableNumber(label = "🩷 bKash", number = product.sellerBkash, numberTag = "detail_seller_bkash", copyTag = "detail_copy_bkash", big = false)
+                    }
+                    if (product.sellerNagad.isNotBlank()) {
+                        CopyableNumber(label = "🧡 Nagad", number = product.sellerNagad, numberTag = "detail_seller_nagad", copyTag = "detail_copy_nagad", big = false)
+                    }
                     HorizontalDivider()
                     Text("বিক্রেতা: ${product.sellerName.ifBlank { "Chatbox user" }}" + if (product.location.isNotBlank()) " · ${product.location}" else "", fontSize = 13.sp, color = ShopInk)
                     Text(
@@ -948,7 +960,7 @@ private fun CheckoutScreen(
                                     (if (product.kind == ShopKind.USED) "বিক্রেতার " else "") + "${method.label} নম্বরে মোট ${ShopRules.taka(total)} Send Money করুন:",
                                     fontSize = 13.sp, color = ShopInk
                                 )
-                                Text(number, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = ShopInk, modifier = Modifier.testTag("checkout_pay_number"))
+                                CopyableNumber(label = method.label, number = number, numberTag = "checkout_pay_number", copyTag = "checkout_copy_number")
                                 Text("তারপর পাওয়া Transaction ID নিচে লিখুন।", fontSize = 12.sp, color = ShopMuted)
                             } else {
                                 Text(
@@ -1004,6 +1016,53 @@ private fun CheckoutScreen(
                 if (sending) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                 else Text("Submit · ${ShopRules.taka(total)}", fontWeight = FontWeight.Bold, fontSize = 16.sp)
             }
+        }
+    }
+}
+
+/** Copies a bKash / Nagad number to the clipboard and confirms with a toast. */
+internal fun copyPayNumber(context: Context, label: String, number: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    cm?.setPrimaryClip(ClipData.newPlainText(label, number))
+    Toast.makeText(context, "$label নম্বর কপি হয়েছে: $number", Toast.LENGTH_SHORT).show()
+}
+
+/**
+ * A payment number the buyer can copy — tap the copy button (or long-press the
+ * number to select it) and paste it straight into the bKash / Nagad app.
+ */
+@Composable
+private fun CopyableNumber(label: String, number: String, numberTag: String, copyTag: String, big: Boolean = true) {
+    val context = LocalContext.current
+    val cleanLabel = label.replace("🩷", "").replace("🧡", "").trim()
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { copyPayNumber(context, cleanLabel, number) }
+            .padding(vertical = 2.dp)
+    ) {
+        Column(Modifier.weight(1f)) {
+            if (!big) Text(label, fontSize = 11.sp, color = ShopMuted)
+            SelectionContainer {
+                Text(
+                    number,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = if (big) 20.sp else 16.sp,
+                    color = ShopInk,
+                    modifier = Modifier.testTag(numberTag)
+                )
+            }
+        }
+        OutlinedButton(
+            onClick = { copyPayNumber(context, cleanLabel, number) },
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            modifier = Modifier.height(34.dp).testTag(copyTag)
+        ) {
+            Icon(Icons.Rounded.ContentCopy, contentDescription = "নম্বর কপি করুন", modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("কপি", fontSize = 13.sp)
         }
     }
 }
