@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.R
+import com.example.ui.components.HoppingLogoWordmark
 import com.example.data.model.WorldLanguages
 import com.example.ui.components.NoticeBanner
 import com.example.ui.theme.LoginBg
@@ -238,7 +239,15 @@ fun AuthLoginScreen(
                 }
             }
 
-            Spacer(Modifier.height(34.dp))
+            // Big script "Chatbox" wordmark with the little logo hopping C→h→a→t→o→x
+            // and winking — keeps playing until the user logs in.
+            HoppingLogoWordmark(
+                fontSize = 44.sp,
+                ringColor = LoginLogoRing,
+                eyeColor = LoginInkDark
+            )
+
+            Spacer(Modifier.height(14.dp))
 
             // Form Inputs + Login CTA + Forgot Password
             Column(

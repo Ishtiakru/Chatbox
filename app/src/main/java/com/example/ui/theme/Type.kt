@@ -22,6 +22,11 @@ val DmSansFontFamily = FontFamily(
     Font(R.font.dm_sans, FontWeight.Bold)
 )
 
+/** Pacifico (SIL OFL 1.1) — script wordmark used for the "Chatbox" title on the login page. */
+val PacificoFontFamily = FontFamily(
+    Font(R.font.pacifico_regular, FontWeight.Normal)
+)
+
 val ChatboxTypography = Typography(
     headlineMedium = TextStyle(
         fontFamily = ManropeFontFamily,
