@@ -128,6 +128,8 @@ internal fun WhatsAppCallScreen(
         val remote = engine?.remoteVideo?.collectAsState()?.value
         val local = engine?.localVideo?.collectAsState()?.value
         val cameraOff = engine?.cameraOff?.collectAsState()?.value ?: false
+        var fullPhoto by remember { mutableStateOf<String?>(null) }
+        val peerPhoto = (photoUrl ?: com.example.ui.components.LocalAvatarPhotos.current[peerName.trim()]).orEmpty()
 
         Box(
             modifier = Modifier
@@ -163,8 +165,6 @@ internal fun WhatsAppCallScreen(
 
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (!showRemoteVideo) {
-                        var fullPhoto by remember { mutableStateOf<String?>(null) }
-                        val peerPhoto = (photoUrl ?: com.example.ui.components.LocalAvatarPhotos.current[peerName.trim()]).orEmpty()
                         MessengerAvatar(
                             label = peerName,
                             size = 168.dp,
@@ -173,7 +173,6 @@ internal fun WhatsAppCallScreen(
                                 .testTag("call_peer_photo")
                                 .clickable { if (peerPhoto.isNotBlank()) fullPhoto = peerPhoto }
                         )
-                        fullPhoto?.let { FullScreenPhotoDialog(photo = it, onDismiss = { fullPhoto = null }) }
                     }
                     if (isVideo && engine != null && local != null && !cameraOff) {
                         Box(
@@ -198,6 +197,9 @@ internal fun WhatsAppCallScreen(
                     onMarkMissed = onMarkMissed
                 )
             }
+
+            // Full-screen photo overlay: covers the whole call screen, tap to close.
+            fullPhoto?.let { FullScreenPhotoDialog(photo = it, onDismiss = { fullPhoto = null }) }
         }
     }
 }

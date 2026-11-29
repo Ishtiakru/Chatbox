@@ -97,7 +97,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.model.ChatboxConstants
 import com.example.data.model.CustomMenuIconName
@@ -324,7 +323,10 @@ fun MessengerAvatar(
 
 /**
  * Full-screen photo viewer: black background, image fitted to the screen, tap anywhere to close.
- * Used by every place a picture is tappable (call screens, chat photos, avatars).
+ *
+ * Rendered as an inline overlay (Box), NOT a nested Dialog: the call screens are already
+ * Dialogs and Android cannot reliably show a Dialog window on top of another Dialog window,
+ * so the photo would never appear. An inline Box overlay works everywhere.
  */
 @Composable
 fun FullScreenPhotoDialog(
@@ -332,27 +334,19 @@ fun FullScreenPhotoDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clickable { onDismiss() },
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .clickable { onDismiss() },
-            contentAlignment = Alignment.Center
-        ) {
-            AsyncImage(
-                model = if (photo.startsWith("/")) java.io.File(photo) else photo,
-                contentDescription = "Full size photo",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        AsyncImage(
+            model = if (photo.startsWith("/")) java.io.File(photo) else photo,
+            contentDescription = "Full size photo",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 
