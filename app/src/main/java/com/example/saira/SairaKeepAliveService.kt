@@ -27,20 +27,13 @@ import kotlinx.coroutines.launch
 /**
  * Full edition only. A tiny foreground service that keeps Chatbox's process alive
  * (and online during Doze) so WhatsApp/Messenger auto-replies still go out after the
- * user clears recent apps and turns the screen off. It also re-binds the
- * notification listener periodically in case the OEM killed it.
+ * user clears recent apps and turns the screen off. Auto-reply detection runs in
+ * the accessibility service (SairaAutomationService), which stays connected while
+ * this process is alive.
  */
 class SairaKeepAliveService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
-    private val rebindTick = object : Runnable {
-        override fun run() {
-            if (SairaNotificationListenerService.isNotificationAccessGranted(this@SairaKeepAliveService)) {
-                SairaNotificationListenerService.ensureBound(this@SairaKeepAliveService)
-            }
-            handler.postDelayed(this, REBIND_INTERVAL_MS)
-        }
-    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -50,7 +43,6 @@ class SairaKeepAliveService : Service() {
         goForeground()
         // Keep Chatbox live chat + Saira auto-reply running even with the app closed.
         runCatching { com.example.util.AppViewModels.chatbox(application) }
-        handler.postDelayed(rebindTick, REBIND_INTERVAL_MS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -61,19 +53,12 @@ class SairaKeepAliveService : Service() {
         if (!inForeground || intent?.getBooleanExtra(EXTRA_FROM_FOREGROUND, false) == true) {
             goForeground()
         }
-        if (SairaNotificationListenerService.isNotificationAccessGranted(this)) {
-            SairaNotificationListenerService.ensureBound(this)
-        }
         return START_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Recents swipe: the service keeps running (stopWithTask=false); just make
-        // sure the listener is still bound.
+        // Recents swipe: the service keeps running (stopWithTask=false).
         super.onTaskRemoved(rootIntent)
-        if (SairaNotificationListenerService.isNotificationAccessGranted(this)) {
-            SairaNotificationListenerService.ensureBound(this)
-        }
     }
 
     override fun onDestroy() {
@@ -162,7 +147,7 @@ class SairaKeepAliveService : Service() {
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                 val prefs = AppPreferencesRepository(app)
                 val enabled = runCatching { prefs.sairaNotifReplyEnabled.first() }.getOrDefault(false)
-                val granted = SairaNotificationListenerService.isNotificationAccessGranted(app)
+                val granted = SairaAutomation.isEnabled(app)
                 // Chatbox Saira (answers Chatbox DMs while I'm away) also needs the process alive.
                 val chatboxSaira = runCatching { prefs.sairaChatboxOneMinEnabled.first() }.getOrDefault(false) &&
                     runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
@@ -219,9 +204,6 @@ class SairaBootReceiver : BroadcastReceiver() {
                 val pending = goAsync()
                 Handler(Looper.getMainLooper()).post {
                     SairaKeepAliveService.sync(context)
-                    if (SairaNotificationListenerService.isNotificationAccessGranted(context)) {
-                        SairaNotificationListenerService.ensureBound(context)
-                    }
                     pending.finish()
                 }
             }

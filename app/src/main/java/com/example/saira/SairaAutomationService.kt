@@ -55,10 +55,39 @@ class SairaAutomationService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         SairaAutomation.service = this
+        SairaAutoReplyEngine.bindAppContext(applicationContext)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (SairaAutomation.hasTask()) SairaAutomation.poke()
+        if (SairaAutomation.hasTask()) {
+            SairaAutomation.poke()
+            return
+        }
+        handleNotificationEvent(event)
+    }
+
+    /**
+     * WhatsApp/Messenger auto-reply detection via notification state changed events.
+     * The notification text is read from the event's text lines; the sender title is
+     * the first line (WhatsApp/Messenger use the contact name as the notification title).
+     */
+    private fun handleNotificationEvent(event: AccessibilityEvent?) {
+        val target = event ?: return
+        if (target.eventType != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) return
+        val pkg = target.packageName?.toString() ?: return
+        val platform = SairaNotificationMatcher.platformForPackage(pkg) ?: return
+        val lines = target.text?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }.orEmpty()
+        if (lines.isEmpty()) return
+        val senderTitle = lines.first()
+        val messageText = lines.drop(1).joinToString("\n")
+        if (messageText.isBlank()) return
+        SairaAutoReplyEngine.handleNotificationEvent(
+            context = applicationContext,
+            packageName = pkg,
+            senderTitle = senderTitle,
+            messageText = messageText,
+            messageTimeMs = System.currentTimeMillis()
+        )
     }
 
     override fun onInterrupt() = Unit
@@ -123,6 +152,36 @@ object SairaAutomation {
         val s = service ?: return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
         return runCatching { s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN) }.getOrDefault(false)
+    }
+
+    private val ANSWER_WORDS = listOf("answer", "accept", "pick up", "উত্তর", "গ্রহণ", "রিসিভ", "ধরুন", "জবাব", "join")
+    private val DECLINE_WORDS = listOf(
+        "decline", "reject", "hang up", "end call", "end", "dismiss", "কেটে", "প্রত্যাখ্যান", "বাতিল", "শেষ", "কাটুন"
+    )
+
+    /**
+     * Presses Answer / Decline on whatever call is ringing (phone dialer, WhatsApp,
+     * Messenger, Telegram, imo …) by finding the button on the call screen and
+     * clicking it. Returns the app's name, or null when no such button was found.
+     */
+    fun tapCallButton(answer: Boolean): String? {
+        val s = service ?: return null
+        val root = s.rootInActiveWindow ?: return null
+        val pkg = root.packageName?.toString() ?: return null
+        val words = if (answer) ANSWER_WORDS else DECLINE_WORDS
+        val nodes = allNodes(root).filter { it.isVisibleToUser && it.isEnabled }
+        for (word in words) {
+            val target = nodes.firstOrNull { node ->
+                norm(node.contentDescription).contains(word) || norm(node.text).contains(word)
+            } ?: continue
+            if (click(s, target)) {
+                return runCatching {
+                    val pm = s.context.packageManager
+                    pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                }.getOrDefault(pkg)
+            }
+        }
+        return null
     }
 
     fun hasTask(): Boolean = task != null

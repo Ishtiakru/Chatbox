@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   "Full" edition overlay (built with -Pchatbox.autoReply=true).
-  Adds the WhatsApp / Messenger notification listener. Kept OUT of the standard
+  Adds the WhatsApp / Messenger accessibility auto-reply. Kept OUT of the standard
   APK because Play Protect's enhanced fraud protection hard-blocks sideloaded
-  APKs that declare BIND_NOTIFICATION_LISTENER_SERVICE.
+  APKs that declare BIND_NOTIFICATION_LISTENER_SERVICE — auto-reply detection is
+  done through the accessibility service instead (TYPE_NOTIFICATION_STATE_CHANGED
+  events), which Play Protect allows.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -53,16 +55,6 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/saira_automation_config" />
-        </service>
-
-        <service
-            android:name="com.example.saira.SairaNotificationListenerService"
-            android:exported="true"
-            android:label="Saira Auto-Reply"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
         </service>
     </application>
 
