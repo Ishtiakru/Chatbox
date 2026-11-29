@@ -217,37 +217,14 @@ fun AuthLoginScreen(
                         .padding(vertical = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // Centered Circular Logo
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.White,
-                        border = BorderStroke(1.2.dp, LoginLogoRing),
-                        modifier = Modifier.size(64.dp)
-                    ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(4.dp)
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.saira_asset_5733705484_1),
-                        contentDescription = stringResource(R.string.app_name),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
+                    // The main logo + big "Chatbox" wordmark. The logo itself drops onto the
+                    // "C", hops C→h→a→t→o→x, winks, and jumps back — until the user logs in.
+                    HoppingLogoWordmark(
+                        ringColor = LoginLogoRing,
+                        eyeColor = LoginInkDark
                     )
-                }
-            }
 
-            // Big script "Chatbox" wordmark with the little logo hopping C→h→a→t→o→x
-            // and winking — keeps playing until the user logs in.
-            HoppingLogoWordmark(
-                fontSize = 44.sp,
-                ringColor = LoginLogoRing,
-                eyeColor = LoginInkDark
-            )
-
-            Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(16.dp))
 
             // Form Inputs + Login CTA + Forgot Password
             Column(
