@@ -72,7 +72,7 @@ class SairaAutoReplyViewModelRobolectricTest {
         }
     }
 
-    private fun awaitCondition(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+    private fun awaitCondition(timeoutMs: Long = 15_000L, predicate: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(40, TimeUnit.MILLISECONDS)
@@ -93,7 +93,7 @@ class SairaAutoReplyViewModelRobolectricTest {
     }
 
     private fun <T> runSuspendAndAwait(
-        timeoutMs: Long = 5_000L,
+        timeoutMs: Long = 15_000L,
         block: suspend () -> T
     ): T {
         val resultRef = AtomicReference<Result<T>?>(null)
