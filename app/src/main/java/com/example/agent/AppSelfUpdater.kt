@@ -135,7 +135,7 @@ object AppSelfUpdater {
 }
 
 /** After an update finishes (installed by the system installer), tell the user the new version is ready. */
-class UpdatedReceiver : BroadcastReceiver {
+class UpdatedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         runCatching {
