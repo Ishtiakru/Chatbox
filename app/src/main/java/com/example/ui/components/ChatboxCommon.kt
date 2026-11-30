@@ -493,17 +493,19 @@ fun AppUpdateDetailsDialog(
                     }
                 }
 
-                // Update: checks GitHub in-app, then opens the APK download page in the
-                // browser so Android's own installer handles the install (Play Protect
-                // blocks sideloaded apps that install packages themselves).
+                // Update: checks GitHub in-app, downloads the APK inside the app, then
+                // hands it to Android's own installer (Play Protect blocks sideloaded
+                // apps that install packages themselves, so no install permission is used).
                 val updateScope = rememberCoroutineScope()
                 val updState by com.example.agent.AppSelfUpdater.state.collectAsState()
                 var updMessage by remember { mutableStateOf<String?>(null) }
-                val updBusy = updState == "checking"
+                val updDownloading = updState.startsWith("downloading:")
+                val updBusy = updState == "checking" || updDownloading
                 if (updBusy || updMessage != null) {
                     Text(
                         text = when {
                             updState == "checking" -> "নতুন ভার্সন খুঁজছি…"
+                            updDownloading -> "ডাউনলোড হচ্ছে… ${updState.substringAfter(":").toIntOrNull() ?: 0}%"
                             else -> updMessage.orEmpty()
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -515,15 +517,6 @@ fun AppUpdateDetailsDialog(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (appUpdate.active) {
-                        TextButton(onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(effectiveUrl)))
-                            }
-                        }) {
-                            Text("Browser")
-                        }
-                    }
                     TextButton(onClick = onDismiss) {
                         Text("Close")
                     }
@@ -532,7 +525,7 @@ fun AppUpdateDetailsDialog(
                         enabled = !updBusy,
                         onClick = {
                             updateScope.launch {
-                                updMessage = com.example.agent.AppSelfUpdater.openLatestInBrowser(context)
+                                updMessage = com.example.agent.AppSelfUpdater.updateToLatest(context)
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = ChatboxUpdateGreen),

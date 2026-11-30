@@ -263,7 +263,7 @@ private fun SairaAgentWorkspace(
                             )
                         },
                         onAutoInstall = SairaAgent::setAutoInstall,
-                        onUpdateNow = { scope.launch { AppSelfUpdater.openLatestInBrowser(context) } },
+                        onUpdateNow = { scope.launch { AppSelfUpdater.updateToLatest(context) } },
                         onClearChat = {
                             SairaAgent.clearChat()
                             scope.launch { drawerState.close() }
@@ -575,7 +575,8 @@ private fun ConnectedSection(
             subtitle = "এখন: v${BuildConfig.VERSION_NAME} · " + when {
                 updateState == "checking" -> "খুঁজছি…"
                 updateState == "uptodate" -> "সর্বশেষ ভার্সন"
-                updateState == "opened" -> "ডাউনলোড পেজ খুলা হয়েছে"
+                updateState == "ready" -> "ডাউনলোড হয়েছে — ইনস্টল বাটন চাপুন"
+                updateState.startsWith("downloading:") -> "ডাউনলোড হচ্ছে ${updateState.substringAfter(':').toIntOrNull() ?: 0}%"
                 updateState.startsWith("error:") -> "ত্রুটি: ${updateState.substringAfter(':').take(60)}"
                 else -> "প্রস্তুত"
             }

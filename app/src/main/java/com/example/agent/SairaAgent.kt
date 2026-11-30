@@ -303,7 +303,7 @@ object SairaAgent {
                     )
                 }
             }
-            "app_update" -> post(sairaMsg(appContext?.let { AppSelfUpdater.openLatestInBrowser(it) } ?: "—"))
+            "app_update" -> post(sairaMsg(appContext?.let { AppSelfUpdater.updateToLatest(it) } ?: "—"))
             "github_status" -> post(sairaMsg(githubStatus()))
             "live_config" -> {
                 val r = hooks.applyLiveConfig(instruction)
@@ -487,12 +487,12 @@ object SairaAgent {
                 val rel = client.latestRelease().getOrNull() ?: return
                 if (AppSelfUpdater.buildNumberOf(rel.tag) <= j.baseBuild) return
                 if (_autoInstall.value) {
-                    post(sairaMsg("🎉 ${rel.tag} তৈরি! ডাউনলোড পেজ খুলছি — সেখানে ইনস্টল করুন।"))
+                    post(sairaMsg("🎉 ${rel.tag} তৈরি! এপের ভেতরেই ডাউনলোড শুরু — সিস্টেম ইনস্টলারে ইনস্টল করুন।"))
                     setJob(j.copy(phase = "installing"))
                     val ctx = appContext ?: return
-                    runCatching { AppSelfUpdater.openUpdateInBrowser(ctx, rel) }
+                    runCatching { AppSelfUpdater.updateToLatest(ctx, force = true) }
                 } else {
-                    post(sairaMsg("🎉 ${rel.tag} তৈরি! Connected → \"এখনই আপডেট\" চাপলে ডাউনলোড পেজ খুলে যাবে।"))
+                    post(sairaMsg("🎉 ${rel.tag} তৈরি! Connected → \"এখনই আপডেট\" চাপলে এপের ভেতরেই ডাউনলোড করে ইনস্টল করতে পারবেন।"))
                     setJob(null)
                 }
             }
