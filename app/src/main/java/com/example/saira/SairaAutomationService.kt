@@ -176,7 +176,7 @@ object SairaAutomation {
             } ?: continue
             if (click(s, target)) {
                 return runCatching {
-                    val pm = s.context.packageManager
+                    val pm = s.applicationContext.packageManager
                     pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
                 }.getOrDefault(pkg)
             }
