@@ -3238,7 +3238,7 @@ internal fun mergeAppUpdate(
     val au = com.example.agent.AppSelfUpdater
     val adminBuild = au.buildNumberOf(admin.version.trim().removePrefix("v"))
     val releaseBuild = release?.let { au.buildNumberOf(it.tag) } ?: 0
-    val defaultNote = "নতুন ফিচার ও উন্নতি এসেছে। \"এখনই আপডেট\" চাপুন — ডাউনলোড পেজ খুলে ইনস্টল করুন।"
+    val defaultNote = "নতুন ফিচার ও উন্নতি এসেছে। \"এখনই আপডেট\" চাপুন — এপের ভেতরেই ডাউনলোড করে ইনস্টল করুন।"
     return when {
         release != null && releaseBuild > installedBuild -> SparkAppUpdate(
             active = true,

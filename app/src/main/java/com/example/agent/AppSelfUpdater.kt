@@ -4,26 +4,38 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.util.Log
+import androidx.core.content.FileProvider
 import com.example.BuildConfig
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 
 /**
- * In-app update CHECKER + browser handoff.
+ * In-app updater: downloads the newest signed release APK inside the app and hands
+ * it to Android's own system installer.
  *
  * Play Protect's enhanced fraud protection hard-blocks sideloaded APKs that can
- * install other apps (REQUEST_INSTALL_PACKAGES / in-app PackageInstaller), so this
- * class deliberately contains NO install capability. It checks GitHub for a newer
- * release and, when the user presses Update, opens the APK's download page in the
- * browser — Android's own installer then handles the install (user-initiated).
+ * install other apps, so this class deliberately contains NO install capability:
+ * no REQUEST_INSTALL_PACKAGES, no PackageInstaller. The APK is downloaded to the
+ * app cache, verified, and opened in the system installer — the user taps Install
+ * there (one tap, user-initiated).
  */
 object AppSelfUpdater {
     private const val TAG = "AppSelfUpdater"
+    private const val FILE_PROVIDER = "com.aistudio.chatbox.kxmpzq.fileprovider"
 
-    /** idle | checking | uptodate | opened | error:<msg> */
+    /** idle | checking | downloading:<pct> | ready | uptodate | error:<msg> */
     private val _state = MutableStateFlow("idle")
     val state: StateFlow<String> = _state.asStateFlow()
 
@@ -93,15 +105,23 @@ object AppSelfUpdater {
     }
 
     /**
-     * Opens the APK download page for [release] in the browser so Android's own
-     * installer handles the update (user-initiated — never an in-app install).
+     * Checks GitHub for a newer release, downloads it inside the app and opens the
+     * system installer for the user to tap Install.
      * @return human-readable result (Bengali).
      */
-    fun openUpdateInBrowser(context: Context, release: GitHubRelease): String {
+    suspend fun updateToLatest(context: Context, force: Boolean = false): String {
         _state.value = "checking"
+        val release = GitHubClient(null).latestRelease().getOrElse {
+            _state.value = "error:${it.message}"
+            return "নতুন ভার্সন খুঁজতে পারিনি — ইন্টারনেট চেক করে আবার চাপুন।"
+        }
+        if (buildNumberOf(release.tag) > 0) {
+            _latest.value = release
+            lastCheckAt = System.currentTimeMillis()
+        }
         val latest = buildNumberOf(release.tag)
         val mine = installedBuildNumber()
-        if (!hasNewerRelease(release)) {
+        if (!force && latest <= mine) {
             _state.value = "uptodate"
             return "আপনি সর্বশেষ ভার্সনেই আছেন (v${BuildConfig.VERSION_NAME})।"
         }
@@ -109,28 +129,127 @@ object AppSelfUpdater {
             _state.value = "error:asset"
             return "রিলিজ ${release.tag}-এ APK ফাইল পাইনি।"
         }
-        _latest.value = release
-        lastCheckAt = System.currentTimeMillis()
-        val opened = runCatching {
-            context.startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }.isSuccess
-        _state.value = if (opened) "opened" else "error:browser"
+        val apk = runCatching { download(context, url) }.getOrElse {
+            _state.value = "error:${it.message}"
+            return "ডাউনলোড ব্যর্থ: ${it.message}"
+        }
+        runCatching { verifyApk(context, apk) }.onFailure {
+            return "ডাউনলোড করা ফাইলটা ঠিক APK নয় — নিরাপত্তার জন্য ইনস্টল করিনি।"
+        }
+        _state.value = "ready"
+        val opened = openInstaller(context, apk)
         return if (opened) {
-            "নতুন ভার্সন v${release.tag} ডাউনলোড পেজে খুলছি — সেখানে ইনস্টল করুন।"
+            "নতুন ভার্সন v${release.tag} ডাউনলোড হয়েছে — সিস্টেম ইনস্টলারে ইনস্টল বাটন চাপুন।"
         } else {
-            "ডাউনলোড পেজ খুলতে পারিনি: $url"
+            _state.value = "error:installer"
+            "ডাউনলোড হয়েছে, কিন্তু ইনস্টলার খুলতে পারিনি। ম্যানুয়ালি ইনস্টল করতে: $url"
         }
     }
 
-    /** Convenience wrapper using the cached newest release (refreshes once if unknown). */
-    suspend fun openLatestInBrowser(context: Context): String {
-        val release = _latest.value ?: refreshLatest(force = true) ?: run {
-            _state.value = "error:check"
-            return "নতুন ভার্সন খুঁজতে পারিনি — ইন্টারনেট চেক করে আবার চাপুন।"
+    private suspend fun download(context: Context, url: String): File = withContext(Dispatchers.IO) {
+        val out = File(context.cacheDir, "update.apk")
+        var current = url
+        var conn: HttpURLConnection? = null
+        var hops = 0
+        while (conn == null) {
+            if (hops++ > 5) throw IOException("too many redirects")
+            // Updates only over HTTPS — a redirect may never downgrade to plain http.
+            if (!current.startsWith("https://")) throw IOException("insecure update link")
+            val c = URL(current).openConnection() as HttpURLConnection
+            c.instanceFollowRedirects = false
+            c.connectTimeout = 20_000
+            c.readTimeout = 60_000
+            c.setRequestProperty("User-Agent", "Chatbox-Updater")
+            val code = c.responseCode
+            if (code in 300..399) {
+                current = c.getHeaderField("Location")?.let { URL(URL(current), it).toString() }
+                    ?: throw IOException("bad redirect")
+                c.disconnect()
+            } else {
+                if (code !in 200..299) {
+                    c.disconnect()
+                    throw IOException("HTTP $code")
+                }
+                conn = c
+            }
         }
-        return openUpdateInBrowser(context, release)
+        val c: HttpURLConnection = conn ?: throw IOException("no connection")
+        try {
+            val total = c.contentLengthLong
+            c.inputStream.use { input ->
+                out.outputStream().use { o ->
+                    val buf = ByteArray(64 * 1024)
+                    var done = 0L
+                    var lastPct = -1
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        o.write(buf, 0, n)
+                        done += n
+                        if (total > 0) {
+                            val pct = (done * 100 / total).toInt()
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                _state.value = "downloading:$pct"
+                            }
+                        }
+                    }
+                    if (total > 0 && done != total) throw IOException("ফাইল অসম্পূর্ণ — আবার চেষ্টা করুন")
+                }
+            }
+        } finally {
+            c.disconnect()
+        }
+        if (out.length() < 1_000_000) throw IOException("ফাইল অসম্পূর্ণ")
+        out
+    }
+
+    /**
+     * The downloaded file must be Chatbox itself, signed with the same key as the
+     * installed app. The system installer also refuses a differently signed update,
+     * but checking first gives a clear message and never hands a foreign APK on.
+     */
+    private fun verifyApk(context: Context, apk: File) {
+        val pm = context.packageManager
+        @Suppress("DEPRECATION")
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES
+        else PackageManager.GET_SIGNATURES
+        val info = pm.getPackageArchiveInfo(apk.path, flags)
+        if (info == null) {
+            apk.delete()
+            throw IOException("ডাউনলোড করা ফাইলটা ঠিক APK নয়")
+        }
+        if (info.packageName != context.packageName) {
+            apk.delete()
+            throw IOException("এটা Chatbox-এর APK নয়")
+        }
+        val theirs = signerSet(info)
+        val mine = runCatching { signerSet(pm.getPackageInfo(context.packageName, flags)) }.getOrDefault(emptySet())
+        // Some Android versions can't read an archive's signer — then the system installer decides.
+        if (theirs.isNotEmpty() && mine.isNotEmpty() && theirs.intersect(mine).isEmpty()) {
+            apk.delete()
+            throw IOException("APK-র সাইন মেলেনি — নিরাপত্তার জন্য ইনস্টল করিনি")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signerSet(p: PackageInfo): Set<String> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val si = p.signingInfo ?: return emptySet()
+            val certs = if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+            certs?.map { it.toCharsString() }?.toSet().orEmpty()
+        } else p.signatures?.map { it.toCharsString() }?.toSet().orEmpty()
+
+    /** Opens the downloaded APK in Android's system installer (user taps Install). */
+    private fun openInstaller(context: Context, apk: File): Boolean {
+        val uri = runCatching {
+            FileProvider.getUriForFile(context, "$FILE_PROVIDER/update_apks/${apk.name}", apk)
+        }.getOrNull() ?: return false
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching { context.startActivity(intent) }.isSuccess
     }
 }
 

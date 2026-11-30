@@ -72,6 +72,19 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Chatbox">
+
+        <!-- Shares the in-app-downloaded update APK with the system installer (no
+             REQUEST_INSTALL_PACKAGES — Play Protect blocks sideloaded APKs that can
+             install other apps; the user taps Install in Android's own installer). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.aistudio.chatbox.kxmpzq.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
         <activity
             android:name=".MainActivity"
             android:exported="true"
