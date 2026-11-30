@@ -263,7 +263,7 @@ private fun SairaAgentWorkspace(
                             )
                         },
                         onAutoInstall = SairaAgent::setAutoInstall,
-                        onUpdateNow = { scope.launch { AppSelfUpdater.updateToLatest(context) } },
+                        onUpdateNow = { scope.launch { AppSelfUpdater.openLatestInBrowser(context) } },
                         onClearChat = {
                             SairaAgent.clearChat()
                             scope.launch { drawerState.close() }
@@ -570,27 +570,22 @@ private fun ConnectedSection(
         }
         // Auto update
         ConnectorCard(
-            title = "অ্যাপ আপডেট (লিংক ছাড়া)",
-            connected = AppSelfUpdater.canInstall(context),
+            title = "অ্যাপ আপডেট",
+            connected = AppSelfUpdater.hasNewerRelease(),
             subtitle = "এখন: v${BuildConfig.VERSION_NAME} · " + when {
-                updateState.startsWith("downloading:") -> "ডাউনলোড ${updateState.substringAfter(':')}%"
                 updateState == "checking" -> "খুঁজছি…"
-                updateState == "installing" -> "ইনস্টল হচ্ছে…"
                 updateState == "uptodate" -> "সর্বশেষ ভার্সন"
-                updateState == "needs_permission" -> "অনুমতি দরকার"
+                updateState == "opened" -> "ডাউনলোড পেজ খুলা হয়েছে"
                 updateState.startsWith("error:") -> "ত্রুটি: ${updateState.substringAfter(':').take(60)}"
                 else -> "প্রস্তুত"
             }
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("নিজে থেকে ইনস্টল", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                Text("স্বয়ংক্রিয়ভাবে খুলুন", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                 Switch(checked = autoInstall, onCheckedChange = onAutoInstall)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onUpdateNow) { Text("এখনই আপডেট") }
-                if (!AppSelfUpdater.canInstall(context)) {
-                    TextButton(onClick = { AppSelfUpdater.openInstallPermissionSettings(context) }) { Text("ইনস্টল অনুমতি") }
-                }
             }
         }
         TextButton(onClick = onClearChat) { Text("এজেন্ট চ্যাট মুছুন") }

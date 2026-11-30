@@ -493,17 +493,17 @@ fun AppUpdateDetailsDialog(
                     }
                 }
 
-                // In-app update: downloads + installs inside Chatbox (no browser/link).
+                // Update: checks GitHub in-app, then opens the APK download page in the
+                // browser so Android's own installer handles the install (Play Protect
+                // blocks sideloaded apps that install packages themselves).
                 val updateScope = rememberCoroutineScope()
                 val updState by com.example.agent.AppSelfUpdater.state.collectAsState()
                 var updMessage by remember { mutableStateOf<String?>(null) }
-                val updBusy = updState == "checking" || updState.startsWith("downloading:") || updState == "installing"
+                val updBusy = updState == "checking"
                 if (updBusy || updMessage != null) {
                     Text(
                         text = when {
-                            updState.startsWith("downloading:") -> "ডাউনলোড হচ্ছে… ${updState.substringAfter(':')}%"
                             updState == "checking" -> "নতুন ভার্সন খুঁজছি…"
-                            updState == "installing" -> "ইনস্টল হচ্ছে…"
                             else -> updMessage.orEmpty()
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -532,7 +532,7 @@ fun AppUpdateDetailsDialog(
                         enabled = !updBusy,
                         onClick = {
                             updateScope.launch {
-                                updMessage = com.example.agent.AppSelfUpdater.updateToLatest(context)
+                                updMessage = com.example.agent.AppSelfUpdater.openLatestInBrowser(context)
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = ChatboxUpdateGreen),

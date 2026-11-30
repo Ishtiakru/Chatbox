@@ -107,7 +107,7 @@ object SairaAgent {
             _messages.value = listOf(
                 sairaMsg(
                     "আমি Saira — আপনার অ্যাডমিন এজেন্ট। আমাকে বলুন অ্যাপে কী বদলাতে বা যোগ করতে হবে, " +
-                        "আমি GitHub-এ কোড লিখে, বিল্ড-টেস্ট করে নতুন ভার্সন বানিয়ে অ্যাপের ভেতরেই আপডেট বসিয়ে দেব। " +
+                        "আমি GitHub-এ কোড লিখে, বিল্ড-টেস্ট করে নতুন ভার্সন বানিয়ে ডাউনলোড পেজ খুলে দেব। " +
                         "Drive/গ্যালারির ফাইল দিলে পড়ে বুঝিয়ে দেব, Firebase-এর রিপোর্টও দেখাতে পারি। " +
                         "শুরু করতে উপরের Connected থেকে GitHub যুক্ত করুন।"
                 )
@@ -303,7 +303,7 @@ object SairaAgent {
                     )
                 }
             }
-            "app_update" -> post(sairaMsg(appContext?.let { AppSelfUpdater.updateToLatest(it) } ?: "—"))
+            "app_update" -> post(sairaMsg(appContext?.let { AppSelfUpdater.openLatestInBrowser(it) } ?: "—"))
             "github_status" -> post(sairaMsg(githubStatus()))
             "live_config" -> {
                 val r = hooks.applyLiveConfig(instruction)
@@ -487,12 +487,12 @@ object SairaAgent {
                 val rel = client.latestRelease().getOrNull() ?: return
                 if (AppSelfUpdater.buildNumberOf(rel.tag) <= j.baseBuild) return
                 if (_autoInstall.value) {
-                    post(sairaMsg("🎉 ${rel.tag} তৈরি! অ্যাপের ভেতরেই ইনস্টল করছি…"))
+                    post(sairaMsg("🎉 ${rel.tag} তৈরি! ডাউনলোড পেজ খুলছি — সেখানে ইনস্টল করুন।"))
                     setJob(j.copy(phase = "installing"))
                     val ctx = appContext ?: return
-                    post(sairaMsg(AppSelfUpdater.updateToLatest(ctx)))
+                    runCatching { AppSelfUpdater.openUpdateInBrowser(ctx, rel) }
                 } else {
-                    post(sairaMsg("🎉 ${rel.tag} তৈরি! Connected → \"এখনই আপডেট\" চাপলে অ্যাপের ভেতরেই বসে যাবে।"))
+                    post(sairaMsg("🎉 ${rel.tag} তৈরি! Connected → \"এখনই আপডেট\" চাপলে ডাউনলোড পেজ খুলে যাবে।"))
                     setJob(null)
                 }
             }
@@ -560,7 +560,7 @@ object SairaAgent {
         "dispatched" -> "শুরু হচ্ছে"
         "running" -> "কোড লেখা ও টেস্ট চলছে"
         "releasing" -> "নতুন ভার্সন রিলিজ হচ্ছে"
-        "installing" -> "ইনস্টল হচ্ছে"
+        "installing" -> "ডাউনলোড পেজ খুলছি"
         else -> phase
     }
 

@@ -22,8 +22,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
-    <!-- Saira admin agent: in-app self update + gallery access (admin only in UI) -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Saira admin agent: gallery access (admin only in UI). Updates are checked
+         in-app and installed via the browser — no install permission is declared
+         (Play Protect blocks sideloaded APKs that can install other apps). -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
@@ -104,10 +105,6 @@
 
         <receiver
             android:name=".call.CallActionReceiver"
-            android:exported="false" />
-
-        <receiver
-            android:name=".agent.SelfUpdateReceiver"
             android:exported="false" />
 
         <receiver
