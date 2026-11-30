@@ -115,6 +115,7 @@ import com.example.saira.PhoneAction
 import com.example.saira.PhoneApp
 import com.example.saira.PhoneCommand
 import com.example.saira.PhoneOutcome
+import com.example.saira.SairaAutoReplyEngine
 import com.example.saira.SairaAutomation
 import com.example.saira.SairaPhoneActions
 import com.example.saira.SairaPhoneCommandParser
@@ -130,7 +131,6 @@ import com.example.data.repository.SairaSessionRepository
 import com.google.firebase.Timestamp
 import com.example.saira.SairaAutoReplyLog
 import com.example.saira.SairaLocationHelper
-import com.example.saira.SairaNotificationListenerService
 import com.example.saira.SairaNotificationMatcher
 import com.example.saira.SairaNotificationRule
 import com.example.saira.SairaPlatform
@@ -1406,9 +1406,9 @@ private fun AutoReplyAndBackupTab(
     var locationPermGranted by remember {
         mutableStateOf(SairaLocationHelper.hasLocationPermission(context))
     }
-    val listenerAvailable = remember { SairaNotificationListenerService.isListenerAvailable(context) }
+    val automationAvailable = remember { SairaAutoReplyEngine.isFullEdition(context) }
     var setupAttempts by remember { mutableIntStateOf(0) }
-    var lastAutoReplyStatus by remember { mutableStateOf(SairaNotificationListenerService.lastStatus(context)) }
+    var lastAutoReplyStatus by remember { mutableStateOf(SairaAutoReplyEngine.lastStatus(context)) }
     fun postNotifMissing(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
         android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -1419,27 +1419,26 @@ private fun AutoReplyAndBackupTab(
         needsNotifPermission = postNotifMissing()
         com.example.saira.SairaKeepAliveService.sync(context, fromForeground = true)
     }
-    var notifAccessGranted by remember {
-        mutableStateOf(SairaNotificationListenerService.isNotificationAccessGranted(context))
+    var automationEnabled by remember {
+        mutableStateOf(SairaAutomation.isEnabled(context))
     }
     var batteryUnrestricted by remember {
-        mutableStateOf(SairaNotificationListenerService.isBatteryOptimizationIgnored(context))
+        mutableStateOf(SairaAutoReplyEngine.isBatteryOptimizationIgnored(context))
     }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 locationPermGranted = SairaLocationHelper.hasLocationPermission(context)
-                notifAccessGranted = SairaNotificationListenerService.isNotificationAccessGranted(context)
-                batteryUnrestricted = SairaNotificationListenerService.isBatteryOptimizationIgnored(context)
-                lastAutoReplyStatus = SairaNotificationListenerService.lastStatus(context)
+                automationEnabled = SairaAutomation.isEnabled(context)
+                batteryUnrestricted = SairaAutoReplyEngine.isBatteryOptimizationIgnored(context)
+                lastAutoReplyStatus = SairaAutoReplyEngine.lastStatus(context)
                 needsNotifPermission = postNotifMissing()
-                if (notifAccessGranted) {
-                    SairaNotificationListenerService.ensureBound(context)
-                    // Just granted during setup -> one system "Allow" dialog for reliable background replies.
+                if (automationEnabled) {
+                    // Just enabled during setup -> one system "Allow" dialog for reliable background replies.
                     if (setupAttempts > 0 && !batteryUnrestricted) {
                         setupAttempts = 0
-                        SairaNotificationListenerService.requestIgnoreBatteryOptimization(context)
+                        SairaAutoReplyEngine.requestIgnoreBatteryOptimization(context)
                     }
                 }
             }
@@ -1588,8 +1587,8 @@ private fun AutoReplyAndBackupTab(
                         checked = notifAutoReplyEnabled,
                         onCheckedChange = { enabled ->
                             onChangeNotifAutoReply(enabled)
-                            if (enabled && listenerAvailable && !notifAccessGranted) {
-                                SairaNotificationListenerService.openNotificationAccessSettings(context)
+                            if (enabled && automationAvailable && !automationEnabled) {
+                                SairaAutomation.openSettings(context)
                             }
                         },
                         modifier = Modifier.testTag("saira_notif_reply_switch")
@@ -1598,24 +1597,13 @@ private fun AutoReplyAndBackupTab(
 
                 HorizontalDivider(color = colors.border)
 
-                if (!listenerAvailable) {
+                if (!automationAvailable) {
                     NoticeBanner(
-                        text = "এই সাধারণ Chatbox-এ WhatsApp/Messenger অটো-রিপ্লাই নেই, কারণ Google Play Protect এটা block করে। Chatbox-এর ভেতরের মেসেজে সায়রা ঠিকই উত্তর দেবে। WhatsApp-এর জন্য নিচের ২টা ধাপ করুন:",
+                        text = "এই সাধারণ Chatbox-এ WhatsApp/Messenger অটো-রিপ্লাই নেই। Chatbox-এর ভেতরের মেসেজে সায়রা ঠিকই উত্তর দেবে। WhatsApp/Messenger-এ অটো-রিপ্লাই চাইলে নিচের ধাপ করুন:",
                         isError = true
                     )
                     Text(
-                        text = "ধাপ ১: নিচের বাটন চাপুন → \"Scan apps with Play Protect\" বন্ধ করুন।",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.ink
-                    )
-                    OutlinedButton(
-                        onClick = { SairaNotificationListenerService.openPlayProtectSettings(context) },
-                        modifier = Modifier.testTag("saira_play_protect_settings_button")
-                    ) {
-                        Text("১) Play Protect সেটিংস খুলুন")
-                    }
-                    Text(
-                        text = "ধাপ ২: Full Chatbox ডাউনলোড করে install করুন (আপনার সব chat ও সেটিং থাকবে)।",
+                        text = "Full Chatbox ডাউনলোড করে install করুন (আপনার সব chat ও সেটিং থাকবে)। ইনস্টল করার পর Saira Automation চালু করতে হবে।",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.ink
                     )
@@ -1625,7 +1613,7 @@ private fun AutoReplyAndBackupTab(
                                 context.startActivity(
                                     android.content.Intent(
                                         android.content.Intent.ACTION_VIEW,
-                                        android.net.Uri.parse(SairaNotificationListenerService.FULL_EDITION_URL)
+                                        android.net.Uri.parse(SairaAutoReplyEngine.FULL_EDITION_URL)
                                     ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                                 )
                             }
@@ -1635,7 +1623,7 @@ private fun AutoReplyAndBackupTab(
                         Text("২) Full Chatbox ডাউনলোড করুন")
                     }
                 } else {
-                    val ready = notifAutoReplyEnabled && notifAccessGranted
+                    val ready = notifAutoReplyEnabled && SairaAutomation.isReady(context)
                     if (ready) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1655,7 +1643,7 @@ private fun AutoReplyAndBackupTab(
                                 isError = true
                             )
                             Button(
-                                onClick = { SairaNotificationListenerService.requestIgnoreBatteryOptimization(context) },
+                                onClick = { SairaAutoReplyEngine.requestIgnoreBatteryOptimization(context) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("saira_battery_button")
@@ -1691,23 +1679,23 @@ private fun AutoReplyAndBackupTab(
                                 modifier = Modifier.testTag("saira_autoreply_last_status")
                             )
                         }
-                        if (SairaNotificationListenerService.hasOemAutostartScreen()) {
+                        if (SairaAutoReplyEngine.hasOemAutostartScreen()) {
                             TextButton(
-                                onClick = { SairaNotificationListenerService.openOemAutostartSettings(context) },
+                                onClick = { SairaAutoReplyEngine.openOemAutostartSettings(context) },
                                 modifier = Modifier.testTag("saira_autostart_button")
                             ) {
                                 Text("সব app clear করলেও চালু রাখতে: এখানে চাপুন → Chatbox-এর Autostart চালু করুন")
                             }
                         }
                     } else {
-                        val needsRestrictedStep = !notifAccessGranted && setupAttempts >= 1 &&
+                        val needsRestrictedStep = !automationEnabled && setupAttempts >= 1 &&
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                         Text(
                             text = when {
                                 needsRestrictedStep ->
                                     "সুইচটা চালু করা যায়নি? Android নতুন app-এর জন্য এটা আটকে রাখে। নিচের বাটন চাপুন → উপরের ⋮ → \"Allow restricted settings\" → তারপর আবার ফিরে এসে বাটন চাপুন।"
-                                !notifAccessGranted ->
-                                    "শুধু একবার: নিচের বাটন চাপুন → \"Chatbox\"-এর সুইচ চালু করুন → Allow → ফিরে আসুন। ব্যস!"
+                                !automationEnabled ->
+                                    "শুধু একবার: নিচের বাটন চাপুন → \"Saira Automation\"-এর সুইচ চালু করুন → Allow → ফিরে আসুন। ব্যস!"
                                 else -> "নিচের বাটন চাপুন, অটো-রিপ্লাই চালু হয়ে যাবে।"
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -1717,11 +1705,11 @@ private fun AutoReplyAndBackupTab(
                             onClick = {
                                 if (!notifAutoReplyEnabled) onChangeNotifAutoReply(true)
                                 when {
-                                    notifAccessGranted -> Unit
-                                    needsRestrictedStep -> SairaNotificationListenerService.openAppDetailsSettings(context)
-                                    else -> SairaNotificationListenerService.openNotificationAccessForApp(context)
+                                    automationEnabled -> Unit
+                                    needsRestrictedStep -> SairaAutoReplyEngine.openAppDetailsSettings(context)
+                                    else -> SairaAutomation.openSettings(context)
                                 }
-                                if (!notifAccessGranted) setupAttempts += 1
+                                if (!automationEnabled) setupAttempts += 1
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2365,8 +2353,8 @@ private fun SairaPhoneHints(outcome: PhoneOutcome) {
             ) { Text("Saira Automation চালু করুন") }
         }
         if (outcome.needsNotificationAccess) {
-            OutlinedButton(onClick = { SairaNotificationListenerService.openNotificationAccessForApp(context) }) {
-                Text("Notification access দিন")
+            OutlinedButton(onClick = { SairaAutomation.openSettings(context) }) {
+                Text("Saira Automation চালু করুন")
             }
         }
     }

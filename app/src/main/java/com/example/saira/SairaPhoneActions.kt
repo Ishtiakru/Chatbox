@@ -33,7 +33,7 @@ data class PhoneOutcome(
     val message: String,
     /** Saira Automation (accessibility) would let her finish this herself. */
     val needsAutomation: Boolean = false,
-    /** Notification access would let her answer/decline app calls. */
+    /** Saira Automation (accessibility) would let her answer/decline app calls. */
     val needsNotificationAccess: Boolean = false
 )
 
@@ -377,7 +377,7 @@ Use "none" when the user is not asking the phone to do one of these actions righ
     // ------------------------------------------------------------------ calls in progress
     @SuppressLint("MissingPermission")
     fun answerCall(context: Context): PhoneOutcome {
-        SairaNotificationListenerService.fireCallAction(context, answer = true)?.let { app ->
+        SairaAutomation.tapCallButton(answer = true)?.let { app ->
             return PhoneOutcome(true, "📞 $app কল ধরেছি।")
         }
         if (granted(context, Manifest.permission.ANSWER_PHONE_CALLS)) {
@@ -390,14 +390,14 @@ Use "none" when the user is not asking the phone to do one of these actions righ
         return PhoneOutcome(
             false,
             "কল ধরতে পারিনি। ফোন কলের জন্য 'Phone calls' অনুমতি, আর WhatsApp/Messenger কলের জন্য Notification access লাগবে।",
-            needsNotificationAccess = SairaNotificationListenerService.isListenerAvailable(context) &&
-                !SairaNotificationListenerService.isNotificationAccessGranted(context)
+            needsNotificationAccess = SairaAutomation.isAvailable(context) &&
+                !SairaAutomation.isReady(context)
         )
     }
 
     @SuppressLint("MissingPermission")
     fun declineCall(context: Context): PhoneOutcome {
-        SairaNotificationListenerService.fireCallAction(context, answer = false)?.let { app ->
+        SairaAutomation.tapCallButton(answer = false)?.let { app ->
             return PhoneOutcome(true, "📵 $app কল কেটে দিয়েছি।")
         }
         // TelecomManager.endCall exists only on Android 9+.
@@ -410,8 +410,8 @@ Use "none" when the user is not asking the phone to do one of these actions righ
         }
         return PhoneOutcome(
             false, "কোনো কল কাটতে পারিনি — হয়তো এখন কোনো কল চলছে না।",
-            needsNotificationAccess = SairaNotificationListenerService.isListenerAvailable(context) &&
-                !SairaNotificationListenerService.isNotificationAccessGranted(context)
+            needsNotificationAccess = SairaAutomation.isAvailable(context) &&
+                !SairaAutomation.isReady(context)
         )
     }
 
