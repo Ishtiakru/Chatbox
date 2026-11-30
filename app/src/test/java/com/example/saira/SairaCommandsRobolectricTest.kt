@@ -324,7 +324,7 @@ class SairaCommandsRobolectricTest {
             Shadows.shadowOf(application.mainLooper).idle()
             assertNotNull(capturedReply)
             assertFalse(capturedReply!!.contains("আমি একটু বাইরে আছি।"))
-            assertTrue(capturedReply!!.contains("সায়রা"))
+            assertTrue(capturedReply!!.contains("সায়রা"))
             assertEquals(3, prefs.sairaAutoReplyLogs.first().size)
 
             // 6) InboxStyle grouped notification text (system status line + real message) -> MUST reply to the real message
