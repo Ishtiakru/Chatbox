@@ -436,19 +436,20 @@ class CallEngine(
     private val observer = object : PeerConnection.Observer {
         override fun onSignalingChange(state: PeerConnection.SignalingState) {}
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
-            _mediaState.value = when (state) {
+            val next = when (state) {
                 PeerConnection.IceConnectionState.CONNECTED,
                 PeerConnection.IceConnectionState.COMPLETED -> "connected"
                 PeerConnection.IceConnectionState.DISCONNECTED -> "reconnecting"
-                PeerConnection.IceConnectionState.FAILED -> {
-                    _mediaState.value = "failed"
-                    reportDiag(
-                        "call_ice_failed",
-                        "ICE failed — turnConfigured=${turn != null} srflx=${haveSrflx} relay=${haveRelay}"
-                    )
-                }
+                PeerConnection.IceConnectionState.FAILED -> "failed"
                 else -> _mediaState.value
             }
+            if (state == PeerConnection.IceConnectionState.FAILED) {
+                reportDiag(
+                    "call_ice_failed",
+                    "ICE failed — turnConfigured=${turn != null} srflx=${haveSrflx} relay=${haveRelay}"
+                )
+            }
+            _mediaState.value = next
             // Some phones reset the route when call audio starts — apply earpiece/speaker again.
             if (state == PeerConnection.IceConnectionState.CONNECTED) reapplyRouteSoon()
         }
