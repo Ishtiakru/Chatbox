@@ -15,7 +15,10 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,10 +37,29 @@ import kotlinx.coroutines.withContext
 object AppSelfUpdater {
     private const val TAG = "AppSelfUpdater"
     private const val FILE_PROVIDER = "com.aistudio.chatbox.kxmpzq.fileprovider"
+    private val watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** idle | checking | downloading:<pct> | ready | uptodate | error:<msg> */
     private val _state = MutableStateFlow("idle")
     val state: StateFlow<String> = _state.asStateFlow()
+
+    /** Human-readable (Bengali) rendering of a state value, for UI callers. */
+    fun stateMessage(state: String): String = when {
+        state == "idle" -> ""
+        state == "checking" -> "নতুন ভার্সন খুঁজছি…"
+        state == "uptodate" -> "সর্বশেষ ভার্সন"
+        state == "ready" -> "ডাউনলোড হয়েছে — ইনস্টল বাটন চাপুন"
+        state.startsWith("downloading:") ->
+            "ডাউনলোড হচ্ছে… ${state.substringAfter(":").toIntOrNull() ?: 0}%"
+        state == "error:installer" ->
+            "ডাউনলোড হয়েছে, কিন্তু ইনস্টলার খুলতে পারিনি — ম্যানুয়ালি ইনস্টল করতে GitHub রিলিজ থেকে APK নিন"
+        state == "error:install_not_done" ->
+            "ইনস্টল হয়নি — সিস্টেম ইনস্টলারে Install চাপলেও বাধা হয়েছে। " +
+                "চেষ্টা করুন: আগে Chatbox আনইনস্টল করুন → Settings → Security → Play Protect-এ 'Pause' → " +
+                "আবার Update চাপুন (ইনস্টল হবে) → হয়ে গেলে Play Protect আবার চালু করুন"
+        state.startsWith("error:") -> "ত্রুটি: ${state.substringAfter(":").take(80)}"
+        else -> state
+    }
 
     /** Newest GitHub release seen by [refreshLatest] — drives the green update button for every user. */
     private val _latest = MutableStateFlow<GitHubRelease?>(null)
@@ -138,11 +160,39 @@ object AppSelfUpdater {
         }
         _state.value = "ready"
         val opened = openInstaller(context, apk)
-        return if (opened) {
-            "নতুন ভার্সন v${release.tag} ডাউনলোড হয়েছে — সিস্টেম ইনস্টলারে ইনস্টল বাটন চাপুন।"
-        } else {
-            _state.value = "error:installer"
-            "ডাউনলোড হয়েছে, কিন্তু ইনস্টলার খুলতে পারিনি। ম্যানুয়ালি ইনস্টল করতে: $url"
+        if (opened) {
+            // Watch whether the install actually completes: a successful install replaces
+            // the APK and kills this process (the watch dies with it). If we are still
+            // alive after the window, the installer refused the APK — Play Protect blocking
+            // the accessibility declaration or a signature mismatch. Tell the user exactly
+            // what to do instead of letting them tap Update again into the same wall.
+            watchInstallOutcome(context, latest)
+            return "নতুন ভার্সন v${release.tag} ডাউনলোড হয়েছে — সিস্টেম ইনস্টলারে ইনস্টল বাটন চাপুন।"
+        }
+        _state.value = "error:installer"
+        return "ডাউনলোড হয়েছে, কিন্তু ইনস্টলার খুলতে পারিনি। ম্যানুয়ালি ইনস্টল করতে: $url"
+    }
+
+    /**
+     * Waits briefly for the install to finish. The running process is killed when the
+     * system installer replaces the app, so this only fires when the install FAILED
+     * while the app is still alive — then report the block and the fix.
+     */
+    private fun watchInstallOutcome(context: Context, expectedBuild: Int) {
+        watchScope.launch {
+            delay(75_000L)
+            if (installedBuildNumber() >= expectedBuild) return@launch // installed — process is being replaced
+            _state.value = "error:install_not_done"
+            runCatching {
+                com.example.util.ChatboxNotifier.notifyMessage(
+                    context,
+                    "update_install_failed",
+                    "আপডেট ইনস্টল হয়নি",
+                    "সিস্টেম ইনস্টলারে Install চাপলেও বাধা হয়েছে — Play Protect বা সাইন মেলানোর কারণ হতে পারে। " +
+                        "চেষ্টা করুন: আগে Chatbox আনইনস্টল → Settings → Security → Play Protect 'Pause' → " +
+                        "Update চাপুন → হয়ে গেলে Play Protect আবার চালু করুন।"
+                )
+            }
         }
     }
 

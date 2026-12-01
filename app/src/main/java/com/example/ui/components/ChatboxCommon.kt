@@ -506,6 +506,8 @@ fun AppUpdateDetailsDialog(
                         text = when {
                             updState == "checking" -> "নতুন ভার্সন খুঁজছি…"
                             updDownloading -> "ডাউনলোড হচ্ছে… ${updState.substringAfter(":").toIntOrNull() ?: 0}%"
+                            updState.startsWith("error:") ->
+                                com.example.agent.AppSelfUpdater.stateMessage(updState)
                             else -> updMessage.orEmpty()
                         },
                         style = MaterialTheme.typography.bodySmall,

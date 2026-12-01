@@ -577,6 +577,8 @@ private fun ConnectedSection(
                 updateState == "uptodate" -> "সর্বশেষ ভার্সন"
                 updateState == "ready" -> "ডাউনলোড হয়েছে — ইনস্টল বাটন চাপুন"
                 updateState.startsWith("downloading:") -> "ডাউনলোড হচ্ছে ${updateState.substringAfter(':').toIntOrNull() ?: 0}%"
+                updateState == "error:install_not_done" ->
+                    "ইনস্টল হয়নি — আনইনস্টল + Play Protect pause করে চেষ্টা করুন"
                 updateState.startsWith("error:") -> "ত্রুটি: ${updateState.substringAfter(':').take(60)}"
                 else -> "প্রস্তুত"
             }
