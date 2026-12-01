@@ -105,6 +105,24 @@ def _main() -> int:
         collection_ids = cols.get("collectionIds", [])
         emit(f"DB {db_id}: root collections = {collection_ids or 'NONE (empty)'}")
 
+        # Call relay probe: report only presence/shape of settings/callConfig, never values.
+        if "settings" in collection_ids:
+            status, cc = http("GET", f"{db_base}/documents/settings/callConfig")
+            if status == 200 and isinstance(cc, dict):
+                data = cc.get("fields", {})
+                urls = data.get("turnUrls", {})
+                url_count = len(urls.get("arrayValue", {}).get("values", []))
+                emit(
+                    "CALLCONFIG settings/callConfig EXISTS — urls="
+                    f"{url_count} username={'yes' if 'turnUsername' in data else 'NO'} "
+                    f"password={'yes' if 'turnPassword' in data else 'NO'} "
+                    f"apiUrl={'yes' if 'turnApiUrl' in data else 'NO'}"
+                )
+            else:
+                emit(f"CALLCONFIG settings/callConfig probe status={status} body={str(cc)[:200]}")
+        else:
+            emit(f"CALLCONFIG settings collection MISSING in {db_id} (collections={collection_ids})")
+
         if "users" not in collection_ids:
             continue
 
