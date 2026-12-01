@@ -60,7 +60,7 @@ import org.webrtc.VideoTrack
 internal fun mediaStatusLabel(mediaState: String, timer: String): String = when (mediaState) {
     "connected" -> timer
     "reconnecting" -> "আবার সংযোগ হচ্ছে…"
-    "failed" -> "সংযোগ হয়নি — ইন্টারনেট চেক করুন"
+    "failed" -> "সংযোগ হয়নি — মাইক্রোফোন/ক্যামেরা পারমিশন দিন; তা হলে Admin → 📞 কল সার্ভার-এ TURN টেস্ট চালুন"
     else -> "সংযোগ হচ্ছে…"
 }
 

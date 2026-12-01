@@ -105,6 +105,9 @@ class CallEngine(
 
     private fun setUp() {
         ensureInitialized(appContext)
+        if (turn == null) {
+            reportDiag("call_no_turn", "no TURN relay configured at call start — strict NAT networks cannot connect")
+        }
         val audioModule = JavaAudioDeviceModule.builder(appContext)
             .setUseHardwareAcousticEchoCanceler(true)
             .setUseHardwareNoiseSuppressor(true)
@@ -130,6 +133,11 @@ class CallEngine(
             val track = f.createAudioTrack("chatbox_a0", src)
             audioTrack = track
             peer.addTrack(track, listOf(STREAM_ID))
+        } else {
+            reportDiag(
+                "call_no_mic",
+                "mic permission missing at call start — no audio track, caller cannot speak or hear"
+            )
         }
         if (isVideo && hasPermission(Manifest.permission.CAMERA)) {
             runCatching { startCamera(f, peer) }.onFailure { Log.w(TAG, "camera start failed", it) }
@@ -403,21 +411,45 @@ class CallEngine(
         }, 400, TimeUnit.MILLISECONDS)
     }
 
+    /** Fire-and-forget diagnostic so a failed call's cause is visible from CI (aiDiagnostics). */
+    private fun reportDiag(stage: String, detail: String, err: Throwable? = null) {
+        runCatching {
+            com.example.data.ai.AiDiagnostics.report(
+                stage,
+                err ?: IllegalStateException(detail)
+            )
+        }
+    }
+
     private fun fail(where: String, t: Throwable) {
         Log.e(TAG, "call engine $where failed", t)
         _mediaState.value = "failed"
+        reportDiag(
+            "call_failed",
+            "where=$where turnConfigured=${turn != null} " +
+                "micGranted=${hasPermission(Manifest.permission.RECORD_AUDIO)} " +
+                "cameraGranted=${hasPermission(Manifest.permission.CAMERA)}",
+            t
+        )
     }
 
     private val observer = object : PeerConnection.Observer {
         override fun onSignalingChange(state: PeerConnection.SignalingState) {}
         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
-            _mediaState.value = when (state) {
+            val next = when (state) {
                 PeerConnection.IceConnectionState.CONNECTED,
                 PeerConnection.IceConnectionState.COMPLETED -> "connected"
                 PeerConnection.IceConnectionState.DISCONNECTED -> "reconnecting"
                 PeerConnection.IceConnectionState.FAILED -> "failed"
                 else -> _mediaState.value
             }
+            if (state == PeerConnection.IceConnectionState.FAILED) {
+                reportDiag(
+                    "call_ice_failed",
+                    "ICE failed — turnConfigured=${turn != null} srflx=${haveSrflx} relay=${haveRelay}"
+                )
+            }
+            _mediaState.value = next
             // Some phones reset the route when call audio starts — apply earpiece/speaker again.
             if (state == PeerConnection.IceConnectionState.CONNECTED) reapplyRouteSoon()
         }
