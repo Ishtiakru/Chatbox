@@ -58,6 +58,7 @@ import kotlinx.coroutines.CompletableDeferred
 import androidx.compose.ui.unit.dp
 import com.example.agent.AgentTurn
 import com.example.agent.CharacterCatalog
+import com.example.agent.CharacterAvatar
 import com.example.agent.CharacterPersona
 import com.example.agent.CharacterStt
 import com.example.agent.CharacterTts
