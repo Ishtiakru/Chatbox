@@ -238,14 +238,28 @@ fun CharacterDirectorScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                // Avatar preview — renders the 2D cartoon character
+                                // so the admin can see each character before selecting.
+                                val avatarBitmap = remember(persona.id) {
+                                    CharacterAvatar.bitmap(64, persona, 0.3f, 0)
+                                }
                                 Box(
                                     modifier = Modifier
-                                        .size(32.dp)
+                                        .size(52.dp)
                                         .clip(CircleShape)
-                                        .background(Color(persona.accent)),
+                                        .background(Color(persona.accent))
+                                        .border(1.5.dp, if (sel) com.example.ui.theme.ChatboxBorderLavender else colors.border, CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(persona.emoji, style = MaterialTheme.typography.bodyLarge)
+                                    androidx.compose.ui.viewinterop.AndroidView(
+                                        modifier = Modifier.size(48.dp),
+                                        factory = { ctx ->
+                                            android.widget.ImageView(ctx).apply {
+                                                setImageBitmap(avatarBitmap)
+                                                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                                            }
+                                        }
+                                    )
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(persona.name, style = MaterialTheme.typography.bodyMedium, color = colors.ink)
