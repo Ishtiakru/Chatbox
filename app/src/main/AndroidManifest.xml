@@ -95,6 +95,16 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".chatbox.admin.AvatarStudioActivity"
+            android:exported="false"
+            android:label="2D Avatar Studio" />
+
+        <activity
+            android:name=".chatbox.admin.CartoonRigStudioActivity"
+            android:exported="false"
+            android:label="Cartoon Rig Studio" />
+
         <service
             android:name=".call.CallForegroundService"
             android:exported="false"
