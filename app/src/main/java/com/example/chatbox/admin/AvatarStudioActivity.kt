@@ -16,7 +16,7 @@ import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
 import android.widget.*
-import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.ComponentActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.io.File
@@ -36,7 +36,7 @@ data class CartoonCharacter(
     val hasCap: Boolean = false
 )
 
-class AvatarStudioActivity : AppCompatActivity() {
+class AvatarStudioActivity : ComponentActivity() {
 
     private lateinit var avatarCanvas: CartoonAvatarView
     private lateinit var btnRecord: Button

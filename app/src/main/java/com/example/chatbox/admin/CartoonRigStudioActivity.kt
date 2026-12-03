@@ -17,7 +17,7 @@ import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
 import android.widget.*
-import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.ComponentActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.io.File
@@ -56,7 +56,7 @@ enum class ArmPose {
     POINT_EXPLAIN   // এক হাত তুলে বোঝানো
 }
 
-class CartoonRigStudioActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
+class CartoonRigStudioActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private lateinit var avatarView: RubberHoseAvatarView
     private lateinit var etScript: EditText
