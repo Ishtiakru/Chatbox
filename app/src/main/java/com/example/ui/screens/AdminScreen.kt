@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -118,7 +119,7 @@ fun AdminScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var adminTab by remember { mutableStateOf("cosmos") } // "cosmos" | "dashboard" | "qeCoder"
+    var adminTab by remember { mutableStateOf("cosmos") } // "cosmos" | "dashboard" | "qeCoder" | "director"
     var status by remember { mutableStateOf(AdminAuthStatus.CHECKING) }
     var statusError by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -483,7 +484,8 @@ fun AdminScreen(
                             listOf(
                                 Triple("cosmos", "Cosmos", Icons.Rounded.AutoAwesome),
                                 Triple("dashboard", "Dashboard", Icons.Rounded.Dashboard),
-                                Triple("qeCoder", "QE Coder", Icons.Rounded.FolderZip)
+                                Triple("qeCoder", "QE Coder", Icons.Rounded.FolderZip),
+                                Triple("director", "ক্যারেক্টার", Icons.Rounded.Videocam)
                             ).forEach { (key, label, icon) ->
                                 val sel = adminTab == key
                                 Surface(
@@ -496,6 +498,7 @@ fun AdminScreen(
                                             when (key) {
                                                 "dashboard" -> "admin_tab_dashboard"
                                                 "qeCoder" -> "admin_tab_qe_coder"
+                                                "director" -> "admin_tab_director"
                                                 else -> "admin_tab_cosmos"
                                             }
                                         )
@@ -538,6 +541,12 @@ fun AdminScreen(
                             profiles = profilesResult?.getOrNull().orEmpty(),
                             adminWrite = { block -> executeAdminWrite(block) },
                             onBusy = { busy = it },
+                            onFeedback = { msg, err -> feedback = msg to err }
+                        )
+                    }
+
+                    if (adminTab == "director") {
+                        CharacterDirectorScreen(
                             onFeedback = { msg, err -> feedback = msg to err }
                         )
                     }
