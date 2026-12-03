@@ -19,9 +19,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -220,8 +220,11 @@ fun CharacterDirectorScreen(
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("ক্যারেক্টার বেছে নিন", style = MaterialTheme.typography.titleSmall, color = colors.ink)
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(CharacterCatalog.characters, key = { it.id }) { persona ->
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CharacterCatalog.characters.forEach { persona ->
                         val sel = selected?.id == persona.id
                         Surface(
                             onClick = { selected = persona; generatedFile = null; conversation = emptyList() },
