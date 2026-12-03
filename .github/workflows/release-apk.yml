@@ -360,12 +360,8 @@ jobs:
           git config user.name "chatbox-release-bot"
           git config user.email "release-bot@users.noreply.github.com"
           cp chatbox-full.apk /tmp/chatbox-full.apk
-          git fetch --depth 1 origin release-assets || true
-          if git ls-remote --exit-code --heads origin release-assets >/dev/null 2>&1; then
-            git checkout -q release-assets
-          else
-            git checkout -q -B release-assets
-          fi
+          git fetch --depth 1 origin release-assets:release-assets || true
+          git checkout -q -B release-assets origin/release-assets 2>/dev/null || git checkout -q -B release-assets
           cp /tmp/chatbox-full.apk ./chatbox-full.apk
           git add chatbox-full.apk
           git commit -q -m "v${{ steps.meta.outputs.tag }}: chatbox-full.apk" || { echo "::warning::no APK change to commit"; exit 0; }
