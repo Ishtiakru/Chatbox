@@ -141,7 +141,8 @@ object CharacterAvatar {
         canvas: Canvas,
         size: Int,
         persona: CharacterPersona,
-        mouthOpenness: Float
+        mouthOpenness: Float,
+        frameIndex: Int = 0
     ) {
         val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = persona.bgColor
@@ -184,6 +185,33 @@ object CharacterAvatar {
             180f, 180f, false, shirt
         )
 
+        // Waving hand — swings side to side based on frame index (wave animation).
+        // Only drawn when the character is "talking" (mouthOpenness > 0.1) so
+        // the arm is visible while speaking and rests when idle.
+        if (mouthOpenness > 0.1f) {
+            val arm = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = persona.shirtColor
+                style = Paint.Style.STROKE
+                strokeWidth = headR * 0.18f
+            }
+            val hand = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = persona.skinColor
+                style = Paint.Style.FILL
+            }
+            // Left arm base (from shoulder area).
+            val shoulderX = headCx - headR * 1.2f
+            val shoulderY = headCy + headR * 1.2f
+            // Waving angle: oscillates with frame index.
+            val waveAngle = Math.sin(frameIndex * 0.3) * 0.6f - 0.3f
+            val armLen = headR * 1.3f
+            val handX = shoulderX + Math.cos(waveAngle) * armLen
+            val handY = shoulderY + Math.sin(waveAngle) * armLen
+            // Draw arm as a thick line.
+            canvas.drawLine(shoulderX, shoulderY, handX, handY, arm)
+            // Draw hand as a circle.
+            canvas.drawCircle(handX, handY, headR * 0.14f, hand)
+        }
+
         // Eyes.
         val eye = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#2A2340")
@@ -217,9 +245,9 @@ object CharacterAvatar {
     }
 
     /** Convenience: draw into a fresh bitmap of [size] px. */
-    fun bitmap(size: Int, persona: CharacterPersona, mouthOpenness: Float): Bitmap {
+    fun bitmap(size: Int, persona: CharacterPersona, mouthOpenness: Float, frameIndex: Int = 0): Bitmap {
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        drawFrame(Canvas(bmp), size, persona, mouthOpenness)
+        drawFrame(Canvas(bmp), size, persona, mouthOpenness, frameIndex)
         return bmp
     }
 }
