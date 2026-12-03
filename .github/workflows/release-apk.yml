@@ -369,7 +369,7 @@ jobs:
           cp /tmp/chatbox-full.apk ./chatbox-full.apk
           git add chatbox-full.apk
           git commit -q -m "v${{ steps.meta.outputs.tag }}: chatbox-full.apk" || { echo "::warning::no APK change to commit"; exit 0; }
-          git push --force origin release-assets
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" release-assets
           echo "::notice::chatbox-full.apk pushed to release-assets branch"
 
       - name: Announce update to every installed app (settings/sparkUpdate)
