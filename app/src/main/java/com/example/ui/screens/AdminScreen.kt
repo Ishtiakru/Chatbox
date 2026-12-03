@@ -553,7 +553,7 @@ fun AdminScreen(
                         ) {
                             Surface(
                                 onClick = {
-                                    startActivity(
+                                    context.startActivity(
                                         android.content.Intent(
                                             context,
                                             com.example.chatbox.admin.AvatarStudioActivity::class.java
@@ -575,7 +575,7 @@ fun AdminScreen(
                             }
                             Surface(
                                 onClick = {
-                                    startActivity(
+                                    context.startActivity(
                                         android.content.Intent(
                                             context,
                                             com.example.chatbox.admin.CartoonRigStudioActivity::class.java
