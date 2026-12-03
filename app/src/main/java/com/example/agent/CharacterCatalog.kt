@@ -335,55 +335,107 @@ object CharacterAvatar {
                   headCx + headR * 0.08f, headCy + headR * 0.25f), nose
         )
 
-        // Mouth — scaled vertically by mouthOpenness for lip-sync.
+        // Mouth — expressive lip-sync shapes based on mouthOpenness.
+        // Uses a rounded rectangle that opens/closes, plus tongue hint when
+        // wide open, to look like natural talking.
         val mouthPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#7A2E3A")
             style = Paint.Style.FILL
         }
+        val tonguePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E85A6A")
+            style = Paint.Style.FILL
+        }
+        val teethPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(200, 255, 255, 255)
+            style = Paint.Style.FILL
+        }
         val mw = f * MOUTH_W
-        val mh = (f * MOUTH_H) * (0.25f + mouthOpenness * 0.75f)
+        val mh = (f * MOUTH_H) * (0.3f + mouthOpenness * 1.2f)
         val mx = f * MOUTH_CENTER_X
         val my = f * MOUTH_CENTER_Y + bob
-        canvas.drawOval(RectF(mx - mw / 2f, my - mh / 2f, mx + mw / 2f, my + mh / 2f), mouthPaint)
-        // Teeth hint when mouth is open.
-        if (mouthOpenness > 0.4f) {
-            val teeth = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(200, 255, 255, 255)
-                style = Paint.Style.FILL
-            }
+        val mouthRect = RectF(mx - mw / 2f, my - mh / 2f, mx + mw / 2f, my + mh / 2f)
+        canvas.drawRoundRect(mouthRect, mw * 0.3f, mh * 0.3f, mouthPaint)
+        // Teeth (top) when open.
+        if (mouthOpenness > 0.3f) {
             canvas.drawRect(
-                RectF(mx - mw * 0.3f, my - mh * 0.2f, mx + mw * 0.3f, my),
-                teeth
+                RectF(mx - mw * 0.35f, my - mh * 0.35f, mx + mw * 0.35f, my - mh * 0.05f),
+                teethPaint
+            )
+        }
+        // Tongue (bottom) when wide open.
+        if (mouthOpenness > 0.6f) {
+            canvas.drawOval(
+                RectF(mx - mw * 0.2f, my + mh * 0.05f, mx + mw * 0.2f, my + mh * 0.5f),
+                tonguePaint
             )
         }
 
         // Hair (front) — drawn on top of face.
         drawHairFront(canvas, headCx, headCy, headR, hair, persona.id, frameIndex)
 
-        // Waving hand — swings side to side based on frame index.
+        // Talking gestures — natural arm movement + body lean while speaking.
+        // When talking, the character gestures with both arms and leans slightly.
         if (mouthOpenness > 0.1f) {
-            val arm = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            // Body lean: subtle side-to-side based on frame index.
+            val leanAngle = (Math.sin(frameIndex * 0.12) * 0.04).toFloat()
+            val leanX = (Math.sin(leanAngle.toDouble()) * (headR * 0.3f).toDouble()).toFloat()
+
+            val armPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = persona.shirtColor
                 style = Paint.Style.STROKE
-                strokeWidth = headR * 0.16f
+                strokeWidth = headR * 0.18f
                 strokeCap = Paint.Cap.ROUND
             }
-            val hand = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val handPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = persona.skinColor
                 style = Paint.Style.FILL
             }
-            // Right arm base (from shoulder area).
-            val shoulderX = headCx + headR * 1.2f
-            val shoulderY = headCy + headR * 1.2f + bob
-            // Waving angle: oscillates with frame index.
-            val waveAngle = (Math.sin(frameIndex * 0.3) * 0.8 - 0.2).toFloat()
-            val armLen = headR * 1.4f
-            val handX = (shoulderX + Math.cos(waveAngle.toDouble()) * armLen.toDouble()).toFloat()
-            val handY = (shoulderY + Math.sin(waveAngle.toDouble()) * armLen.toDouble()).toFloat()
-            // Draw arm as a thick rounded line.
-            canvas.drawLine(shoulderX, shoulderY, handX, handY, arm)
-            // Draw hand as a circle.
-            canvas.drawCircle(handX, handY, headR * 0.15f, hand)
+
+            // Left arm (viewer's right) — raised gesture, oscillates.
+            val leftShoulderX = headCx + headR * 1.2f + leanX
+            val leftShoulderY = headCy + headR * 1.1f + bob
+            val leftSwing = (Math.sin(frameIndex * 0.18) * 0.5 - 0.1).toFloat()
+            val leftArmLen = headR * 1.5f
+            val leftHandX = (leftShoulderX + Math.cos(leftSwing.toDouble()) * leftArmLen.toDouble()).toFloat()
+            val leftHandY = (leftShoulderY + Math.sin(leftSwing.toDouble()) * leftArmLen.toDouble()).toFloat()
+            canvas.drawLine(leftShoulderX, leftShoulderY, leftHandX, leftHandY, armPaint)
+            canvas.drawCircle(leftHandX, leftHandY, headR * 0.16f, handPaint)
+
+            // Right arm (viewer's left) — pointing or gesturing downward.
+            val rightShoulderX = headCx - headR * 1.2f - leanX
+            val rightShoulderY = headCy + headR * 1.1f + bob
+            val rightSwing = (Math.sin(frameIndex * 0.15 + 1.0) * 0.4 + 0.3).toFloat()
+            val rightArmLen = headR * 1.2f
+            val rightHandX = (rightShoulderX + Math.cos(rightSwing.toDouble()) * rightArmLen.toDouble()).toFloat()
+            val rightHandY = (rightShoulderY + Math.sin(rightSwing.toDouble()) * rightArmLen.toDouble()).toFloat()
+            canvas.drawLine(rightShoulderX, rightShoulderY, rightHandX, rightHandY, armPaint)
+            canvas.drawCircle(rightHandX, rightHandY, headR * 0.16f, handPaint)
+        }
+
+        // When idle (not talking), a subtle resting arm position.
+        if (mouthOpenness <= 0.1f) {
+            val idleArm = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = persona.shirtColor
+                style = Paint.Style.STROKE
+                strokeWidth = headR * 0.18f
+                strokeCap = Paint.Cap.ROUND
+            }
+            val idleHand = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = persona.skinColor
+                style = Paint.Style.FILL
+            }
+            // Both arms rest at sides, with slight natural sway.
+            val sway = (Math.sin(frameIndex * 0.05) * headR * 0.05).toFloat()
+            // Right arm.
+            val rShoulderX = headCx + headR * 1.2f
+            val rShoulderY = headCy + headR * 1.1f + bob
+            canvas.drawLine(rShoulderX, rShoulderY, rShoulderX + sway, headCy + headR * 2.2f, idleArm)
+            canvas.drawCircle(rShoulderX + sway, headCy + headR * 2.2f, headR * 0.16f, idleHand)
+            // Left arm.
+            val lShoulderX = headCx - headR * 1.2f
+            canvas.drawLine(lShoulderX, rShoulderY, lShoulderX - sway, headCy + headR * 2.2f, idleArm)
+            canvas.drawCircle(lShoulderX - sway, headCy + headR * 2.2f, headR * 0.16f, idleHand)
         }
     }
 
