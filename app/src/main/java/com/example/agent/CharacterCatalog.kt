@@ -124,18 +124,37 @@ object CharacterCatalog {
 }
 
 /**
- * Draws one avatar frame onto [canvas] for the video renderer. The face (head,
- * eyes, nose) is drawn once; the mouth is drawn scaled by [mouthOpenness]
- * (0..1) so lip-sync can animate it. [size] is the square frame size in px.
+ * Draws one 2D animated cartoon avatar frame onto [canvas] for the video renderer.
+ *
+ * Each character gets a distinct cartoon look: different hair styles, blinking
+ * eyes, moving eyebrows, head bobbing, and a waving arm while speaking — all
+ * driven by [frameIndex] so the animation loops smoothly at the renderer's FPS.
  *
  * The mouth is drawn at a known position ([MOUTH_CENTER_X], [MOUTH_CENTER_Y])
- * with a known max width/height, so the renderer can scale it reliably.
+ * with a known max width/height, so the renderer can scale it reliably for
+ * lip-sync.
  */
 object CharacterAvatar {
     const val MOUTH_CENTER_X = 0.5f
     const val MOUTH_CENTER_Y = 0.62f
     const val MOUTH_W = 0.20f
     const val MOUTH_H = 0.06f
+
+    // Hair style identifiers, assigned per character in the catalog.
+    const val HAIR_SHORT = 0
+    const val HAIR_LONG = 1
+    const val HAIR_CURLY = 2
+    const val HAIR_BUN = 3
+    const val HAIR_BALDC = 4
+    const val HAIR_WAVE = 5
+
+    /** Hair style per character id. */
+    private val hairStyles = mapOf(
+        "saira" to HAIR_LONG, "prothom" to HAIR_SHORT, "megh" to HAIR_CURLY,
+        "hasan" to HAIR_BALDC, "rafi" to HAIR_LONG, "apurba" to HAIR_BUN,
+        "nira" to HAIR_LONG, "tanvir" to HAIR_SHORT, "ruby" to HAIR_WAVE,
+        "ashraf" to HAIR_SHORT, "minu" to HAIR_LONG, "kamal" to HAIR_SHORT
+    )
 
     fun drawFrame(
         canvas: Canvas,
@@ -151,19 +170,55 @@ object CharacterAvatar {
         val f = size.toFloat()
         canvas.drawRect(0f, 0f, f, f, bg)
 
+        // Subtle background pattern (decorative circles).
+        val decoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = persona.bgColor
+            alpha = 30
+            style = Paint.Style.FILL
+        }
+        val decoR = f * 0.06f
+        for (i in 0 until 5) {
+            val ang = (i * 1.3f + frameIndex * 0.001f)
+            val cx = (f * 0.5f + Math.cos(ang.toDouble()) * (f * 0.35f).toDouble()).toFloat()
+            val cy = (f * 0.5f + Math.sin(ang.toDouble()) * (f * 0.35f).toDouble()).toFloat()
+            canvas.drawCircle(cx, cy, decoR, decoPaint)
+        }
+
+        // Head bobbing: gentle up-down sine based on frame index.
+        val bob = (Math.sin(frameIndex * 0.08) * (f * 0.008f).toDouble()).toFloat()
         val headR = f * 0.20f
         val headCx = f * 0.5f
-        val headCy = f * 0.40f
+        val headCy = f * 0.40f + bob
 
-        // Hair (back of head).
+        // Shirt / shoulders (drawn first so head overlaps).
+        val shirt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = persona.shirtColor
+            style = Paint.Style.FILL
+        }
+        canvas.drawArc(
+            RectF(headCx - headR * 1.8f, headCy + headR * 0.5f,
+                  headCx + headR * 1.8f, headCy + headR * 3.2f),
+            180f, 180f, false, shirt
+        )
+        // Collar detail.
+        val collar = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(80, 255, 255, 255)
+            style = Paint.Style.FILL
+        }
+        canvas.drawPath(android.graphics.Path().apply {
+            moveTo(headCx - headR * 0.3f, headCy + headR * 0.8f)
+            lineTo(headCx, headCy + headR * 1.1f)
+            lineTo(headCx + headR * 0.3f, headCy + headR * 0.8f)
+            lineTo(headCx, headCy + headR * 0.9f)
+            close()
+        }, collar)
+
+        // Hair (back of head) — drawn before face.
         val hair = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = persona.hairColor
             style = Paint.Style.FILL
         }
-        canvas.drawOval(
-            RectF(headCx - headR * 1.02f, headCy - headR * 1.12f,
-                  headCx + headR * 1.02f, headCy + headR * 0.95f), hair
-        )
+        drawHairBack(canvas, headCx, headCy, headR, hair, persona.id)
 
         // Face.
         val skin = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -174,62 +229,110 @@ object CharacterAvatar {
             RectF(headCx - headR, headCy - headR, headCx + headR, headCy + headR), skin
         )
 
-        // Shirt / shoulders.
-        val shirt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = persona.shirtColor
-            style = Paint.Style.FILL
-        }
-        canvas.drawArc(
-            RectF(headCx - headR * 1.7f, headCy + headR * 0.55f,
-                  headCx + headR * 1.7f, headCy + headR * 3.1f),
-            180f, 180f, false, shirt
+        // Ears.
+        canvas.drawOval(
+            RectF(headCx - headR * 1.05f, headCy - headR * 0.1f,
+                  headCx - headR * 0.75f, headCy + headR * 0.2f), skin
+        )
+        canvas.drawOval(
+            RectF(headCx + headR * 0.75f, headCy - headR * 0.1f,
+                  headCx + headR * 1.05f, headCy + headR * 0.2f), skin
         )
 
-        // Waving hand — swings side to side based on frame index (wave animation).
-        // Only drawn when the character is "talking" (mouthOpenness > 0.1) so
-        // the arm is visible while speaking and rests when idle.
-        if (mouthOpenness > 0.1f) {
-            val arm = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = persona.shirtColor
-                style = Paint.Style.STROKE
-                strokeWidth = headR * 0.18f
-            }
-            val hand = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = persona.skinColor
-                style = Paint.Style.FILL
-            }
-            // Left arm base (from shoulder area).
-            val shoulderX = headCx - headR * 1.2f
-            val shoulderY = headCy + headR * 1.2f
-            // Waving angle: oscillates with frame index.
-            val waveAngle = (Math.sin(frameIndex * 0.3) * 0.6 - 0.3).toFloat()
-            val armLen = headR * 1.3f
-            val handX = (shoulderX + Math.cos(waveAngle.toDouble()) * armLen).toFloat()
-            val handY = (shoulderY + Math.sin(waveAngle.toDouble()) * armLen).toFloat()
-            // Draw arm as a thick line.
-            canvas.drawLine(shoulderX, shoulderY, handX, handY, arm)
-            // Draw hand as a circle.
-            canvas.drawCircle(handX, handY, headR * 0.14f, hand)
-        }
-
-        // Eyes.
-        val eye = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#2A2340")
-            style = Paint.Style.FILL
-        }
-        val eyeR = headR * 0.12f
-        val eyeY = headCy - headR * 0.12f
-        canvas.drawCircle(headCx - headR * 0.42f, eyeY, eyeR, eye)
-        canvas.drawCircle(headCx + headR * 0.42f, eyeY, eyeR, eye)
-
-        // Nose.
-        val nose = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(120, 0, 0, 0)
+        // Cheek blush.
+        val blush = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(60, 255, 120, 120)
             style = Paint.Style.FILL
         }
         canvas.drawOval(
-            RectF(headCx - headR * 0.10f, headCy + headR * 0.05f,
-                  headCx + headR * 0.10f, headCy + headR * 0.28f), nose
+            RectF(headCx - headR * 0.65f, headCy + headR * 0.15f,
+                  headCx - headR * 0.35f, headCy + headR * 0.35f), blush
+        )
+        canvas.drawOval(
+            RectF(headCx + headR * 0.35f, headCy + headR * 0.15f,
+                  headCx + headR * 0.65f, headCy + headR * 0.35f), blush
+        )
+
+        // Eyebrows — arc upward, move with frame for expression.
+        val browPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = persona.hairColor
+            style = Paint.Style.STROKE
+            strokeWidth = headR * 0.06f
+            strokeCap = Paint.Cap.ROUND
+        }
+        val browY = headCy - headR * 0.30f
+        val browOffset = (Math.sin(frameIndex * 0.1) * (headR * 0.03f).toDouble()).toFloat()
+        canvas.drawArc(
+            RectF(headCx - headR * 0.62f, browY - headR * 0.08f + browOffset,
+                  headCx - headR * 0.20f, browY + headR * 0.08f + browOffset),
+            180f, 180f, false, browPaint
+        )
+        canvas.drawArc(
+            RectF(headCx + headR * 0.20f, browY - headR * 0.08f + browOffset,
+                  headCx + headR * 0.62f, browY + headR * 0.08f + browOffset),
+            180f, 180f, false, browPaint
+        )
+
+        // Eyes — blink animation: close every ~120 frames for ~8 frames.
+        val blinkPhase = frameIndex % 128
+        val blinkAmount = if (blinkPhase < 8) {
+            1f - (blinkPhase.toFloat() / 8f)
+        } else if (blinkPhase in 120..128) {
+            1f - ((128 - blinkPhase).toFloat() / 8f)
+        } else {
+            0f
+        }
+        val eyeR = headR * 0.13f
+        val eyeY = headCy - headR * 0.12f
+        val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#2A2340")
+            style = Paint.Style.FILL
+        }
+        val eyeWhite = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        if (blinkAmount < 1f) {
+            // Open eye: white circle + dark pupil.
+            val lx = headCx - headR * 0.42f
+            val rx = headCx + headR * 0.42f
+            canvas.drawCircle(lx, eyeY, eyeR, eyeWhite)
+            canvas.drawCircle(rx, eyeY, eyeR, eyeWhite)
+            canvas.drawCircle(lx, eyeY, eyeR * 0.65f, eyePaint)
+            canvas.drawCircle(rx, eyeY, eyeR * 0.65f, eyePaint)
+            // Eye shine.
+            val shine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                style = Paint.Style.FILL
+            }
+            canvas.drawCircle(lx - eyeR * 0.2f, eyeY - eyeR * 0.2f, eyeR * 0.2f, shine)
+            canvas.drawCircle(rx - eyeR * 0.2f, eyeY - eyeR * 0.2f, eyeR * 0.2f, shine)
+        } else {
+            // Closed eye: thin line.
+            val closedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#2A2340")
+                style = Paint.Style.STROKE
+                strokeWidth = headR * 0.04f
+                strokeCap = Paint.Cap.ROUND
+            }
+            canvas.drawLine(
+                headCx - headR * 0.60f, eyeY,
+                headCx - headR * 0.24f, eyeY, closedPaint
+            )
+            canvas.drawLine(
+                headCx + headR * 0.24f, eyeY,
+                headCx + headR * 0.60f, eyeY, closedPaint
+            )
+        }
+
+        // Nose.
+        val nose = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(100, 0, 0, 0)
+            style = Paint.Style.FILL
+        }
+        canvas.drawOval(
+            RectF(headCx - headR * 0.08f, headCy + headR * 0.08f,
+                  headCx + headR * 0.08f, headCy + headR * 0.25f), nose
         )
 
         // Mouth — scaled vertically by mouthOpenness for lip-sync.
@@ -240,8 +343,174 @@ object CharacterAvatar {
         val mw = f * MOUTH_W
         val mh = (f * MOUTH_H) * (0.25f + mouthOpenness * 0.75f)
         val mx = f * MOUTH_CENTER_X
-        val my = f * MOUTH_CENTER_Y
+        val my = f * MOUTH_CENTER_Y + bob
         canvas.drawOval(RectF(mx - mw / 2f, my - mh / 2f, mx + mw / 2f, my + mh / 2f), mouthPaint)
+        // Teeth hint when mouth is open.
+        if (mouthOpenness > 0.4f) {
+            val teeth = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(200, 255, 255, 255)
+                style = Paint.Style.FILL
+            }
+            canvas.drawRect(
+                RectF(mx - mw * 0.3f, my - mh * 0.2f, mx + mw * 0.3f, my),
+                teeth
+            )
+        }
+
+        // Hair (front) — drawn on top of face.
+        drawHairFront(canvas, headCx, headCy, headR, hair, persona.id, frameIndex)
+
+        // Waving hand — swings side to side based on frame index.
+        if (mouthOpenness > 0.1f) {
+            val arm = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = persona.shirtColor
+                style = Paint.Style.STROKE
+                strokeWidth = headR * 0.16f
+                strokeCap = Paint.Cap.ROUND
+            }
+            val hand = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = persona.skinColor
+                style = Paint.Style.FILL
+            }
+            // Right arm base (from shoulder area).
+            val shoulderX = headCx + headR * 1.2f
+            val shoulderY = headCy + headR * 1.2f + bob
+            // Waving angle: oscillates with frame index.
+            val waveAngle = (Math.sin(frameIndex * 0.3) * 0.8 - 0.2).toFloat()
+            val armLen = headR * 1.4f
+            val handX = (shoulderX + Math.cos(waveAngle.toDouble()) * armLen.toDouble()).toFloat()
+            val handY = (shoulderY + Math.sin(waveAngle.toDouble()) * armLen.toDouble()).toFloat()
+            // Draw arm as a thick rounded line.
+            canvas.drawLine(shoulderX, shoulderY, handX, handY, arm)
+            // Draw hand as a circle.
+            canvas.drawCircle(handX, handY, headR * 0.15f, hand)
+        }
+    }
+
+    private fun drawHairBack(
+        canvas: Canvas, cx: Float, cy: Float, r: Float,
+        paint: Paint, id: String
+    ) {
+        val style = hairStyles[id] ?: HAIR_SHORT
+        when (style) {
+            HAIR_LONG, HAIR_WAVE -> {
+                canvas.drawOval(
+                    RectF(cx - r * 1.1f, cy - r * 1.2f, cx + r * 1.1f, cy + r * 1.3f),
+                    paint
+                )
+            }
+            HAIR_CURLY -> {
+                canvas.drawOval(
+                    RectF(cx - r * 1.15f, cy - r * 1.25f, cx + r * 1.15f, cy + r * 1.1f),
+                    paint
+                )
+            }
+            HAIR_BUN -> {
+                canvas.drawOval(
+                    RectF(cx - r * 1.05f, cy - r * 1.15f, cx + r * 1.05f, cy + r * 1.0f),
+                    paint
+                )
+            }
+            HAIR_BALDC -> {
+                canvas.drawOval(
+                    RectF(cx - r * 0.8f, cy - r * 0.9f, cx + r * 0.8f, cy + r * 0.8f),
+                    paint
+                )
+            }
+            else -> {
+                canvas.drawOval(
+                    RectF(cx - r * 1.0f, cy - r * 1.1f, cx + r * 1.0f, cy + r * 0.95f),
+                    paint
+                )
+            }
+        }
+    }
+
+    private fun drawHairFront(
+        canvas: Canvas, cx: Float, cy: Float, r: Float,
+        paint: Paint, id: String, frameIndex: Int
+    ) {
+        val style = hairStyles[id] ?: HAIR_SHORT
+        when (style) {
+            HAIR_SHORT -> {
+                // Short hair: a rounded cap on top.
+                canvas.drawArc(
+                    RectF(cx - r * 1.05f, cy - r * 1.1f, cx + r * 1.05f, cy + r * 0.2f),
+                    180f, 180f, false, paint
+                )
+                // Side fringe.
+                canvas.drawOval(
+                    RectF(cx - r * 1.05f, cy - r * 0.5f, cx - r * 0.7f, cy + r * 0.1f),
+                    paint
+                )
+                canvas.drawOval(
+                    RectF(cx + r * 0.7f, cy - r * 0.5f, cx + r * 1.05f, cy + r * 0.1f),
+                    paint
+                )
+            }
+            HAIR_LONG -> {
+                // Long hair: cap + side strands down to shoulders.
+                canvas.drawArc(
+                    RectF(cx - r * 1.1f, cy - r * 1.15f, cx + r * 1.1f, cy + r * 0.3f),
+                    180f, 180f, false, paint
+                )
+                // Left side strand.
+                canvas.drawOval(
+                    RectF(cx - r * 1.1f, cy - r * 0.2f, cx - r * 0.6f, cy + r * 0.9f),
+                    paint
+                )
+                // Right side strand.
+                canvas.drawOval(
+                    RectF(cx + r * 0.6f, cy - r * 0.2f, cx + r * 1.1f, cy + r * 0.9f),
+                    paint
+                )
+            }
+            HAIR_CURLY -> {
+                // Curly hair: bumpy cap with circles.
+                canvas.drawArc(
+                    RectF(cx - r * 1.1f, cy - r * 1.2f, cx + r * 1.1f, cy + r * 0.3f),
+                    180f, 180f, false, paint
+                )
+                // Curl bumps.
+                for (i in 0 until 7) {
+                    val ang = Math.PI * (0.2 + i * 0.1)
+                    val bx = (cx + Math.cos(ang) * (r * 0.9f).toDouble()).toFloat()
+                    val by = (cy - r * 0.3f + Math.sin(ang) * (r * 0.6f).toDouble()).toFloat()
+                    canvas.drawCircle(bx, by, r * 0.22f, paint)
+                }
+            }
+            HAIR_BUN -> {
+                // Bun on top + cap.
+                canvas.drawArc(
+                    RectF(cx - r * 1.0f, cy - r * 1.05f, cx + r * 1.0f, cy + r * 0.2f),
+                    180f, 180f, false, paint
+                )
+                canvas.drawCircle(cx, cy - r * 1.15f, r * 0.25f, paint)
+            }
+            HAIR_WAVE -> {
+                // Wavy hair: cap with wavy side strands.
+                canvas.drawArc(
+                    RectF(cx - r * 1.1f, cy - r * 1.15f, cx + r * 1.1f, cy + r * 0.3f),
+                    180f, 180f, false, paint
+                )
+                val waveOff = (Math.sin(frameIndex * 0.15) * (r * 0.08f).toDouble()).toFloat()
+                canvas.drawOval(
+                    RectF(cx - r * 1.05f, cy - r * 0.3f + waveOff, cx - r * 0.65f, cy + r * 0.8f),
+                    paint
+                )
+                canvas.drawOval(
+                    RectF(cx + r * 0.65f, cy - r * 0.3f - waveOff, cx + r * 1.05f, cy + r * 0.8f),
+                    paint
+                )
+            }
+            HAIR_BALDC -> {
+                // Sparse hair: thin cap.
+                canvas.drawArc(
+                    RectF(cx - r * 0.7f, cy - r * 0.7f, cx + r * 0.7f, cy + r * 0.1f),
+                    180f, 180f, false, paint
+                )
+            }
+        }
     }
 
     /** Convenience: draw into a fresh bitmap of [size] px. */
