@@ -120,9 +120,10 @@ class CharacterTts(private val context: Context) {
             onReady(true)
             return
         }
-        tts = TextToSpeech(context) { status ->
-            ready = status == TextToSpeech.SUCCESS
-            onReady(ready)
+        tts = runCatching { TextToSpeech(context) { status -> ready = status == TextToSpeech.SUCCESS; onReady(ready) } }.getOrNull()
+        if (tts == null) {
+            ready = false
+            onReady(false)
         }
     }
 
