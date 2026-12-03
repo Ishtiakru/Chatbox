@@ -138,7 +138,7 @@ fun CharacterDirectorScreen(
                     onFeedback("ভিডিও তৈরি হয়েছে ✓ — Download বাটনে গ্যালারিতে Save করতে পারবেন।", false)
                 }
                 is CharacterVideoRenderer.Result.Failed -> {
-                    onFeedback(result.message, true)
+                    onFeedback("ভিডিও তৈরি হয়নি — $result.message", true)
                 }
             }
         } catch (e: Exception) {

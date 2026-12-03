@@ -1,6 +1,7 @@
 package com.example.agent
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaExtractor
@@ -97,10 +98,46 @@ object CharacterVideoRenderer {
         }
         muxer.start()
 
-        val videoEncoder = MediaCodec.createEncoderByType("video/avc")
-        videoEncoder.configure(buildVideoFormat(), null, null, COLOR_FORMAT)
-        val videoSurface: Surface = videoEncoder.createInputSurface()
-        videoEncoder.start()
+        // Try surface-based video encoding first (more efficient).
+        // Fall back to byte-buffer (YUV420) encoding if surface input is
+        // unavailable on the device (common on Honor/Huawei devices).
+        var videoEncoderSurface: MediaCodec? = null
+        var videoEncoderBuffer: MediaCodec? = null
+        var videoSurface: Surface? = null
+        var useSurface = false
+
+        try {
+            val ve = MediaCodec.createEncoderByType("video/avc")
+            // Try surface input first.
+            try {
+                ve.configure(buildVideoFormat(), null, null, COLOR_FORMAT)
+                val s = ve.createInputSurface()
+                ve.start()
+                videoEncoderSurface = ve
+                videoSurface = s
+                useSurface = true
+            } catch (se: Exception) {
+                // Surface input not supported — reconfigure for byte-buffer input.
+                Log.w(TAG, "Surface input failed, falling back to byte-buffer", se)
+                runCatching { ve.stop() }
+                runCatching { ve.release() }
+                val ve2 = MediaCodec.createEncoderByType("video/avc")
+                val bufCfg = buildVideoFormat().apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT,
+                        MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+                }
+                ve2.configure(bufCfg, null, null, 0)
+                ve2.start()
+                videoEncoderBuffer = ve2
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "video/avc encoder unavailable", e)
+            runCatching { muxer.stop() }
+            runCatching { muxer.release() }
+            throw RuntimeException("ভিডিও encoder এই ডেভাইসে উপলব্ধ নয়।")
+        }
+
+        val vEncoder = videoEncoderSurface ?: videoEncoderBuffer!!
 
         val vInfo = MediaCodec.BufferInfo()
         val aInfo = MediaCodec.BufferInfo()
@@ -109,13 +146,13 @@ object CharacterVideoRenderer {
 
         fun drainVideo() {
             while (true) {
-                val idx = videoEncoder.dequeueOutputBuffer(vInfo, 0)
+                val idx = vEncoder.dequeueOutputBuffer(vInfo, 0)
                 if (idx < 0) break
-                val out = videoEncoder.getOutputBuffer(idx)
+                val out = vEncoder.getOutputBuffer(idx)
                 if (out != null && vInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                     muxer.writeSampleData(videoTrack, out, vInfo)
                 }
-                videoEncoder.releaseOutputBuffer(idx, false)
+                vEncoder.releaseOutputBuffer(idx, false)
                 if (vInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
             }
         }
@@ -129,12 +166,28 @@ object CharacterVideoRenderer {
         var audioSampleIndex = 0
 
         for (i in 0 until totalFrames) {
-            // Draw frame onto the encoder surface.
-            val canvas = videoSurface.lockCanvas(null)
-            try {
-                CharacterAvatar.drawFrame(canvas, VIDEO_SIZE, persona, envelope[i])
-            } finally {
-                videoSurface.unlockCanvasAndPost(canvas)
+            if (useSurface) {
+                // Draw frame onto the encoder surface.
+                val canvas = videoSurface!!.lockCanvas(null)
+                try {
+                    CharacterAvatar.drawFrame(canvas, VIDEO_SIZE, persona, envelope[i], i)
+                } finally {
+                    videoSurface!!.unlockCanvasAndPost(canvas)
+                }
+            } else {
+                // Byte-buffer path: render to bitmap, convert to YUV420, feed to encoder.
+                val bmp = CharacterAvatar.bitmap(VIDEO_SIZE, persona, envelope[i], i)
+                val yuv = bmpToYuv420(bmp, VIDEO_SIZE, VIDEO_SIZE)
+                val inIdx = vEncoder.dequeueInputBuffer(10_000)
+                if (inIdx >= 0) {
+                    val buf = vEncoder.getInputBuffer(inIdx)
+                    if (buf != null) {
+                        buf.put(yuv)
+                        val ptsUs = (i.toLong() * frameDurUs)
+                        vEncoder.queueInputBuffer(inIdx, 0, yuv.size, ptsUs, 0)
+                    }
+                }
+                bmp.recycle()
             }
             drainVideo()
 
@@ -172,7 +225,14 @@ object CharacterVideoRenderer {
         }
 
         // End of stream.
-        videoEncoder.signalEndOfInputStream()
+        if (useSurface) {
+            videoEncoderSurface!!.signalEndOfInputStream()
+        } else {
+            val inIdx = vEncoder.dequeueInputBuffer(10_000)
+            if (inIdx >= 0) {
+                vEncoder.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            }
+        }
         drainVideo()
 
         audioEncoder?.let { aenc ->
@@ -191,16 +251,41 @@ object CharacterVideoRenderer {
             }
         }
 
-        runCatching { videoEncoder.stop() }
-        runCatching { videoEncoder.release() }
+        runCatching { vEncoder.stop() }
+        runCatching { vEncoder.release() }
         runCatching { audioEncoder?.stop() }
         runCatching { audioEncoder?.release() }
         runCatching { muxer.stop() }
         runCatching { muxer.release() }
-        runCatching { videoSurface.release() }
+        runCatching { videoSurface?.release() }
 
         if (outFile.exists() && outFile.length() > 0) return outFile
         else throw RuntimeException("ভিডিও ফাইল তৈরি হয়নি।")
+    }
+
+    /**
+     * Convert an ARGB_8888 bitmap to YUV420SP (NV21) byte array — the format
+     * MediaCodec expects for byte-buffer video input. Used as a fallback when
+     * surface-based encoding is unavailable.
+     */
+    private fun bmpToYuv420(bmp: Bitmap, width: Int, height: Int): ByteArray {
+        val pix = IntArray(width * height)
+        bmp.getPixels(pix, 0, width, 0, 0, width, height)
+        val yuv = ByteArray(width * height * 3 / 2)
+        var yi = 0
+        var uvIndex = width * height
+        for (j in 0 until height) {
+            for (i in 0 until width) {
+                val pixVal = pix[yi]
+                yuv[yi] = (pixVal and 0xFF).toByte()
+                if (j % 2 == 0 && i % 2 == 0) {
+                    yuv[uvIndex++] = ((pixVal shr 16) and 0xFF).toByte()
+                    yuv[uvIndex++] = ((pixVal shr 8) and 0xFF).toByte()
+                }
+                yi++
+            }
+        }
+        return yuv
     }
 
     private fun decodeAudio(file: File): AudioData? {
