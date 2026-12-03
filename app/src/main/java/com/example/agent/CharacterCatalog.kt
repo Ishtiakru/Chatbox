@@ -202,10 +202,10 @@ object CharacterAvatar {
             val shoulderX = headCx - headR * 1.2f
             val shoulderY = headCy + headR * 1.2f
             // Waving angle: oscillates with frame index.
-            val waveAngle = Math.sin(frameIndex * 0.3) * 0.6f - 0.3f
+            val waveAngle = (Math.sin(frameIndex * 0.3) * 0.6 - 0.3).toFloat()
             val armLen = headR * 1.3f
-            val handX = shoulderX + Math.cos(waveAngle) * armLen
-            val handY = shoulderY + Math.sin(waveAngle) * armLen
+            val handX = (shoulderX + Math.cos(waveAngle.toDouble()) * armLen).toFloat()
+            val handY = (shoulderY + Math.sin(waveAngle.toDouble()) * armLen).toFloat()
             // Draw arm as a thick line.
             canvas.drawLine(shoulderX, shoulderY, handX, handY, arm)
             // Draw hand as a circle.
