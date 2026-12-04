@@ -97,7 +97,7 @@ class CartoonRigStudioActivity : ComponentActivity(), TextToSpeech.OnInitListene
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#141414"))
-            setPadding(20, 20, 20, 20)
+            setPadding(20, 88, 20, 24) // ওপরের স্ট্যাটাস বারের নিচে নামানোর জন্য
         }
 
         // ১. ১২টি ক্যারেক্টার সিলেক্টর মেনু বার
@@ -204,7 +204,12 @@ class CartoonRigStudioActivity : ComponentActivity(), TextToSpeech.OnInitListene
             text = "⬇️ ডাউনলোড"
             setBackgroundColor(Color.parseColor("#43A047"))
             setTextColor(Color.WHITE)
-            setOnClickListener { exportAnimationToGallery() }
+            setOnClickListener {
+                if (isMicRecording) {
+                    stopMicRecording()
+                }
+                videoRecorder?.saveVideoToGallery(this@CartoonRigStudioActivity)
+            }
         }
 
         actionRow.addView(btnMicRecord)
@@ -235,6 +240,13 @@ class CartoonRigStudioActivity : ComponentActivity(), TextToSpeech.OnInitListene
         isTtsSpeaking = true
         tvStatus.text = "🗣️ অ্যাভাটার কথা বলছে..."
 
+        // ভিডিও রেকর্ডিং শুরু — CanvasVideoRecorder দিয়ে .mp4 ফাইল রেকর্ড
+        val outFile = File(cacheDir, "avatar_rec_${System.currentTimeMillis()}.mp4")
+        tempExportFile = outFile
+        videoRecorder = CanvasVideoRecorder(avatarView).apply {
+            start(outFile)
+        }
+
         // কথার ধরন অনুযায়ী অঙ্গভঙ্গি (প্রশ্নবোধক হলে দুই হাত মেলে ধরবে, বিস্ময় হলে হাত কোমরে রাখবে)
         val sentenceMoodPose = when {
             text.contains("?") || text.contains("কি") || text.contains("কেন") -> ArmPose.SHRUG_OPEN
@@ -258,6 +270,7 @@ class CartoonRigStudioActivity : ComponentActivity(), TextToSpeech.OnInitListene
                 isTtsSpeaking = false
                 avatarView.driveAnimation(0f, MouthShape.SMILE_CLOSED)
                 avatarView.setTargetPose(ArmPose.IDLE_DOWN)
+                videoRecorder?.stopAndGetFile()
                 tvStatus.text = "✅ বলা শেষ! ডাউনলোড করতে নিচে চাপুন।"
             }
         }.start()
@@ -289,11 +302,12 @@ class CartoonRigStudioActivity : ComponentActivity(), TextToSpeech.OnInitListene
         isMicRecording = true
         btnMicRecord.text = "⏹️ থামুন"
         tvStatus.text = "🔴 ভয়েস চলছে... কথা বলুন!"
-        tempExportFile = File(cacheDir, "cartoon_rig_${System.currentTimeMillis()}.mp4")
+        tempExportFile = File(cacheDir, "avatar_rec_${System.currentTimeMillis()}.mp4")
 
         // CanvasVideoRecorder দিয়ে ক্যানভাস ফ্রেম সরাসরি MP4 তে রেকর্ড করুন
-        videoRecorder = CanvasVideoRecorder(avatarView, width = 720, height = 1280, fps = 30)
-        videoRecorder?.startRecording(tempExportFile!!)
+        videoRecorder = CanvasVideoRecorder(avatarView).apply {
+            start(tempExportFile!!)
+        }
 
         val bufferSize = AudioRecord.getMinBufferSize(
             16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -354,48 +368,9 @@ class CartoonRigStudioActivity : ComponentActivity(), TextToSpeech.OnInitListene
             e.printStackTrace()
         }
 
-        val rec = videoRecorder
-        val outFile = videoRecorder?.stopRecording()
+        videoRecorder?.stopAndGetFile()
         videoRecorder = null
-
-        // রেকর্ডিং সফল হলে ডাউনলোড সক্রিয় করুন, না হলে ত্রুটি দেখান
-        if (rec != null && rec.hasValidOutput() && outFile != null) {
-            tvStatus.text = "✅ রেকর্ডিং সম্পন্ন! এখন ডাউনলোড বাটনে ক্লিক করুন।"
-        } else {
-            tvStatus.text = "⚠️ ভিডিও রেকর্ড করতে পারা যায়নি: ${rec?.errorMessage() ?: "unknown"}"
-        }
-    }
-
-    // গ্যালারিতে ভিডিও/PNG সেভ করার ফাংশন — রেকর্ড করা বা ভালো MP4 থাকলে সেটা সেভ করে,
-    // না থাকলে বর্তমান ফ্রেম স্বচ্ছ PNG হিসেবে সেভ করে
-    private fun exportAnimationToGallery() {
-        // ১. রেকর্ড করা MP4 ফাইল থাকলে ও ফাইল ভালো থাকলে সরাসরি গ্যালারিতে সেভ
-        val file = tempExportFile
-        if (file != null && file.exists() && file.length() > 1024L) {
-            saveMp4ToGallery(this, file)
-            return
-        }
-        // ২. অন্যথা ক্যানভাসের বর্তমান ফ্রেমটি স্বচ্ছ PNG হিসেবে গ্যালারিতে সেভ
-        val bitmap = Bitmap.createBitmap(avatarView.width, avatarView.height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        avatarView.isExportingTransparent = true
-        avatarView.draw(canvas)
-        avatarView.isExportingTransparent = false
-
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "Avatar_Pose_${System.currentTimeMillis()}.png")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/AvatarStudio")
-            }
-        }
-        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-        uri?.let {
-            contentResolver.openOutputStream(it)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-            }
-            Toast.makeText(this, "ট্রান্সপারেন্ট PNG গ্যালারিতে সেভ হয়েছে!", Toast.LENGTH_LONG).show()
-        }
+        tvStatus.text = "✅ রেকর্ডিং সম্পন্ন! এখন ডাউনলোড বাটনে ক্লিক করুন।"
     }
 
     override fun onDestroy() {

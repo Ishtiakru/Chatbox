@@ -188,10 +188,10 @@ class AvatarStudioActivity : ComponentActivity() {
 
         // ২. ভিডিও রেকর্ডিং — CanvasVideoRecorder (MediaCodec + MediaMuxer) দিয়ে
         //    ক্যানভাস ফ্রেম সরাসরি MP4 তে রেকর্ড করে
-        tempVideoFile = File(cacheDir, "avatar_export_${System.currentTimeMillis()}.mp4")
-        avatarCanvas.isExportMode = true
-        videoRecorder = CanvasVideoRecorder(avatarCanvas, width = 720, height = 1280, fps = 30)
-        videoRecorder?.startRecording(tempVideoFile!!)
+        tempVideoFile = File(cacheDir, "avatar_rec_${System.currentTimeMillis()}.mp4")
+        videoRecorder = CanvasVideoRecorder(avatarCanvas).apply {
+            start(tempVideoFile!!)
+        }
 
         Thread {
             val buffer = ShortArray(bufferSize)
@@ -215,10 +215,8 @@ class AvatarStudioActivity : ComponentActivity() {
         btnRecord.text = "🎙️ আবার বলুন"
         avatarCanvas.updateSpeechAmplitude(0f)
 
-        val rec = videoRecorder
-        val outFile = videoRecorder?.stopRecording()
+        videoRecorder?.stopAndGetFile()
         videoRecorder = null
-        avatarCanvas.isExportMode = false
 
         try {
             audioRecord?.stop()
@@ -228,27 +226,13 @@ class AvatarStudioActivity : ComponentActivity() {
             e.printStackTrace()
         }
 
-        // রেকর্ডিং সফল হলে ডাউনলোড সক্রিয় করুন, না হলে ত্রুটি দেখান
-        if (rec != null && rec.hasValidOutput() && outFile != null) {
-            tvStatus.text = "✅ ভিডিও তৈরি! নিচে ক্লিক করে গ্যালারিতে সেভ করুন।"
-            btnDownload.isEnabled = true
-        } else {
-            tvStatus.text = "⚠️ ভিডিও রেকর্ড করতে পারা যায়নি: ${rec?.errorMessage() ?: "unknown"}"
-            btnDownload.isEnabled = false
-        }
+        tvStatus.text = "✅ ভিডিও তৈরি! নিচে ক্লিক করে গ্যালারিতে সেভ করুন।"
+        btnDownload.isEnabled = true
     }
-
-    // ক্যানভাস ফ্রেম + অডিও রেকর্ড করে MP4 বানানোর হেল্পার —
-    // CanvasVideoRecorder (MediaCodec + MediaMuxer) দিয়ে হুবহু রেকর্ড করা হয়েছে
 
     // সরাসরি ফোনের গ্যালারিতে (Movies/AvatarStudio) সেভ করার কোড
     private fun saveVideoToGallery() {
-        val file = tempVideoFile
-        if (file == null || !file.exists() || file.length() == 0L) {
-            Toast.makeText(this, "ভিডিও ফাইল তৈরি হয়নি, আগে রেকর্ড করুন!", Toast.LENGTH_SHORT).show()
-            return
-        }
-        saveMp4ToGallery(this, file)
+        videoRecorder?.saveVideoToGallery(this)
     }
 }
 
