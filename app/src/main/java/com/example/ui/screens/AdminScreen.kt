@@ -600,7 +600,7 @@ fun AdminScreen(
                                     context.startActivity(
                                         android.content.Intent(
                                             context,
-                                            com.example.chatbox.admin.CapCutAvatarStudioActivity::class.java
+                                            com.example.chatbox.admin.NaturalVoiceAvatarStudioActivity::class.java
                                         )
                                     )
                                 },
@@ -613,8 +613,8 @@ fun AdminScreen(
                                     horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Text("🎬 CapCut Avatar Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-                                    Text("ভয়েস প্রিসেট + টাইমলাইন + MP4 এক্সপোর্ট", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
+                                    Text("🎙️ Natural Voice Avatar Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+                                    Text("নিজের ভয়েস + ন্যাচারাল ভয়েস পরিবর্তন + MP4", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
                                 }
                             }
                         }
