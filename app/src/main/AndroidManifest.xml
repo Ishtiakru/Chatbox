@@ -110,6 +110,16 @@
             android:exported="false"
             android:label="CapCut Avatar Studio" />
 
+        <activity
+            android:name=".chatbox.admin.TestAvatarActivity"
+            android:exported="false"
+            android:label="Test Avatar Studio" />
+
+        <activity
+            android:name=".chatbox.admin.PromptAvatarActivity"
+            android:exported="false"
+            android:label="Prompt Avatar Studio" />
+
         <service
             android:name=".call.CallForegroundService"
             android:exported="false"
