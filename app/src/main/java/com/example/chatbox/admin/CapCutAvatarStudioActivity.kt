@@ -24,7 +24,6 @@ import android.view.Gravity
 import android.view.View
 import android.widget.*
 import androidx.activity.ComponentActivity
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.io.File
@@ -455,8 +454,29 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
     }
 
     // ──────────────── Audio file pick ────────────────
-    private val pickAudioLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) {
+    private val AUDIO_PICK_REQ = 3001
+    private val BG_MUSIC_PICK_REQ = 3002
+
+    private fun pickAudioFile() {
+        val intent = Intent(Intent.ACTION_PICK).apply {
+            type = "audio/*"
+        }
+        startActivityForResult(intent, AUDIO_PICK_REQ)
+    }
+
+    // ──────────────── Bg music ────────────────
+    private fun pickBgMusic() {
+        val intent = Intent(Intent.ACTION_PICK).apply {
+            type = "audio/*"
+        }
+        startActivityForResult(intent, BG_MUSIC_PICK_REQ)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data?.data == null) return
+        val uri = data.data
+        if (requestCode == AUDIO_PICK_REQ) {
             try {
                 val destFile = File(cacheDir, "imported_audio_${System.currentTimeMillis()}.mp3")
                 contentResolver.openInputStream(uri)?.use { input ->
@@ -467,16 +487,7 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
             } catch (e: Exception) {
                 tvStatus.text = "Status: অডিও ফাইল নেওয়া যায়নি"
             }
-        }
-    }
-
-    private fun pickAudioFile() {
-        pickAudioLauncher.launch("audio/*")
-    }
-
-    // ──────────────── Bg music ────────────────
-    private val pickBgMusicLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) {
+        } else if (requestCode == BG_MUSIC_PICK_REQ) {
             try {
                 val destFile = File(cacheDir, "bg_music_${System.currentTimeMillis()}.mp3")
                 contentResolver.openInputStream(uri)?.use { input ->
@@ -488,10 +499,6 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
                 tvStatus.text = "Status: ব্যাকগ্রাউন্ড মিউজিক নেওয়া যায়নি"
             }
         }
-    }
-
-    private fun pickBgMusic() {
-        pickBgMusicLauncher.launch("audio/*")
     }
 
     private fun useDefaultBgMusic() {
