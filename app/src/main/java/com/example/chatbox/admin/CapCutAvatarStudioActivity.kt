@@ -413,7 +413,7 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
 
                 val recordFile = File(cacheDir, "mic_record_${System.currentTimeMillis()}.3gp")
                 audioRecord = android.media.AudioRecord(
-                    android.media.MediaRecorder.AudioSource.VOICE_RECORD,
+                    android.media.MediaRecorder.AudioSource.MIC,
                     44100,
                     android.media.AudioFormat.CHANNEL_IN_MONO,
                     android.media.AudioFormat.ENCODING_PCM_16BIT,
@@ -682,10 +682,12 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
             var durationMs = 2500
             if (audioFile.exists()) {
                 val player = MediaPlayer.create()
-                player.setDataSource(audioFile.absolutePath)
-                player.prepare()
-                durationMs = player.duration.coerceAtLeast(1500)
-                player.release()
+                if (player != null) {
+                    player.setDataSource(audioFile.absolutePath)
+                    player.prepare()
+                    durationMs = player.duration.coerceAtLeast(1500)
+                    player.release()
+                }
             }
 
             val totalFrames = ((durationMs / 1000f) * fps).toInt().coerceAtLeast(18)

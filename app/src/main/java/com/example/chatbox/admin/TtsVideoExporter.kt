@@ -47,6 +47,7 @@ object TtsVideoExporter {
             onComplete(false, null)
             return
         }
+        val localTts = tts
 
         Thread {
             val wavFile = File(context.cacheDir, "tts_speech_${System.currentTimeMillis()}.wav")
@@ -57,10 +58,10 @@ object TtsVideoExporter {
             val latch = CountDownLatch(1)
             var synthSuccess = false
 
-            tts.setPitch(preset.pitch)
-            tts.setSpeechRate(preset.speechRate)
+            localTts.setPitch(preset.pitch)
+            localTts.setSpeechRate(preset.speechRate)
 
-            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            localTts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
                     synthSuccess = wavFile.exists() && wavFile.length() > 100L
@@ -77,7 +78,7 @@ object TtsVideoExporter {
             val params = java.util.HashMap<String, String>().apply {
                 put(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "TTS_EXPORT_ID")
             }
-            val queueStatus = tts.synthesizeToFile(text, params, wavFile, "TTS_EXPORT_ID")
+            val queueStatus = localTts.synthesizeToFile(text, params, wavFile, "TTS_EXPORT_ID")
             if (queueStatus != TextToSpeech.SUCCESS) {
                 onComplete(false, null)
                 return@Thread
