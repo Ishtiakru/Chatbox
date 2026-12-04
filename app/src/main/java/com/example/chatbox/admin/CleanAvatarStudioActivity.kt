@@ -157,7 +157,6 @@ class CleanAvatarStudioActivity : ComponentActivity() {
             ).apply { setMargins(0, 6, 0, 6) }
             layoutParams = lp
         }
-        refreshStatus("রেডি")
         root.addView(tvStatus)
 
         // ৪. Main Editing Board
@@ -171,6 +170,7 @@ class CleanAvatarStudioActivity : ComponentActivity() {
             )
         }
         root.addView(board)
+        refreshStatus("রেডি")
 
         // ৫. প্রম্পট ইনপুট + অ্যাকশন বাটন
         val promptBar = LinearLayout(this).apply {
