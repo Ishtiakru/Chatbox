@@ -336,7 +336,6 @@ jobs:
           name: Chatbox ${{ steps.meta.outputs.tag }}
           files: chatbox-v*.apk
           generate_release_notes: true
-          update_release: true
 
       - name: Upload stable-name full APK (chatbox-full.apk)
         continue-on-error: true

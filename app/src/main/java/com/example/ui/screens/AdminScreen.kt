@@ -618,6 +618,68 @@ fun AdminScreen(
                                 }
                             }
                         }
+                        // Studio entry buttons for the all-in-one studio + board/drawable activities
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            context,
+                                            com.example.chatbox.admin.AllInOneAvatarStudioActivity::class.java
+                                        )
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = com.example.ui.theme.ChatboxSoftLavender,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("🎬 All-In-One Avatar Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+                                    Text("প্রম্পট অ্যাকশন + ভয়েস/মিউজিক মিক্স + MP4", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    com.example.chatbox.admin.AdminStudioLauncher.openBoardStudio(context)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = com.example.ui.theme.ChatboxSoftLavender,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("🧩 Avatar Board Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+                                    Text("Character/Voice/Cloths বার + লিপ-সিং বোর্ড", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    com.example.chatbox.admin.AdminStudioLauncher.openDrawableStudio(context)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = com.example.ui.theme.ChatboxSoftLavender,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("🖼️ Drawable Avatar Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+                                    Text("ড্রয়াবল ছবির অ্যাভাটার + লিপ-সিং", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
+                                }
+                            }
+                        }
                         CharacterDirectorScreen(
                             onFeedback = { msg, err -> feedback = msg to err }
                         )
