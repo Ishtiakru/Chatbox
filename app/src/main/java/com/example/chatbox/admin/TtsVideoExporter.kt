@@ -47,7 +47,7 @@ object TtsVideoExporter {
             onComplete(false, null)
             return
         }
-        val localTts = tts
+        val localTts: TextToSpeech = tts
 
         Thread {
             val wavFile = File(context.cacheDir, "tts_speech_${System.currentTimeMillis()}.wav")

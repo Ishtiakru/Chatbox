@@ -681,12 +681,13 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
             // Duration from audio file
             var durationMs = 2500
             if (audioFile.exists()) {
-                val player = MediaPlayer.create()
-                if (player != null) {
+                try {
+                    val player = MediaPlayer()
                     player.setDataSource(audioFile.absolutePath)
                     player.prepare()
                     durationMs = player.duration.coerceAtLeast(1500)
                     player.release()
+                } catch (_: Exception) {
                 }
             }
 
