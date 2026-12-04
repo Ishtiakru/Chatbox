@@ -46,6 +46,7 @@ class AvatarStudioActivity : ComponentActivity() {
     private var isRecording = false
     private var audioRecord: AudioRecord? = null
     private var tempVideoFile: File? = null
+    private var videoRecorder: CanvasVideoRecorder? = null
 
     // ১২টি ভিন্ন ক্যারেক্টার তালিকা
     private val characters = listOf(
@@ -185,9 +186,12 @@ class AvatarStudioActivity : ComponentActivity() {
             audioRecord?.startRecording()
         }
 
-        // ২. ভিডিও রেকর্ডিং প্রস্তুতি
+        // ২. ভিডিও রেকর্ডিং — CanvasVideoRecorder (MediaCodec + MediaMuxer) দিয়ে
+        //    ক্যানভাস ফ্রেম সরাসরি MP4 তে রেকর্ড করে
         tempVideoFile = File(cacheDir, "avatar_export_${System.currentTimeMillis()}.mp4")
-        startCanvasVideoEncoder(tempVideoFile!!)
+        avatarCanvas.isExportMode = true
+        videoRecorder = CanvasVideoRecorder(avatarCanvas, width = 720, height = 1280, fps = 30)
+        videoRecorder?.startRecording(tempVideoFile!!)
 
         Thread {
             val buffer = ShortArray(bufferSize)
@@ -216,55 +220,21 @@ class AvatarStudioActivity : ComponentActivity() {
             audioRecord?.stop()
             audioRecord?.release()
             audioRecord = null
-            stopCanvasVideoEncoder()
+            videoRecorder?.stopRecording()
+            videoRecorder = null
+            avatarCanvas.isExportMode = false
             btnDownload.isEnabled = true
         } catch (e: Exception) {
             e.printStackTrace()
         }
     }
 
-    // ক্যানভাস ফ্রেম + অডিও রেকর্ড করে MP4 বানানোর হেল্পার
-    private fun startCanvasVideoEncoder(outputFile: File) {
-        // নোট: প্রোডাকশন অ্যাপে MediaCodec + MediaMuxer দিয়ে সরাসরি Surface ইনপুট নিলে
-        // আলফা চ্যানেল/ক্লিন ব্যাকগ্রাউন্ড ও অডিও একসাথে ১০০% সিঙ্ক থাকে।
-        // এখানে ব্যাকগ্রাউন্ড ছাড়া (Transparent Mode) ফ্রেম রেন্ডার অন করা হচ্ছে:
-        avatarCanvas.isExportMode = true
-    }
-
-    private fun stopCanvasVideoEncoder() {
-        avatarCanvas.isExportMode = false
-    }
+    // ক্যানভাস ফ্রেম + অডিও রেকর্ড করে MP4 বানানোর হেল্পার —
+    // CanvasVideoRecorder (MediaCodec + MediaMuxer) দিয়ে হুবহু রেকর্ড করা হয়েছে
 
     // সরাসরি ফোনের গ্যালারিতে (Movies/AvatarStudio) সেভ করার কোড
     private fun saveVideoToGallery() {
-        val file = tempVideoFile ?: return
-        if (!file.exists()) {
-            Toast.makeText(this, "আগে ভয়েস রেকর্ড করুন!", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "Avatar_${System.currentTimeMillis()}.mp4")
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/AvatarStudio")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
-            }
-        }
-
-        val resolver = contentResolver
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-        uri?.let {
-            resolver.openOutputStream(it)?.use { out ->
-                FileInputStream(file).use { input -> input.copyTo(out) }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                resolver.update(it, values, null, null)
-            }
-            Toast.makeText(this, "ভিডিও গ্যালারিতে সেভ হয়েছে!", Toast.LENGTH_LONG).show()
-        }
+        saveMp4ToGallery(this, tempVideoFile)
     }
 }
 
