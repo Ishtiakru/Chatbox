@@ -546,7 +546,7 @@ fun AdminScreen(
                     }
 
                     if (adminTab == "director") {
-                        // Studio entry buttons for the standalone 2D cartoon avatar activities
+                        // Clean Avatar Studio entry button
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -556,7 +556,7 @@ fun AdminScreen(
                                     context.startActivity(
                                         android.content.Intent(
                                             context,
-                                            com.example.chatbox.admin.AvatarStudioActivity::class.java
+                                            com.example.chatbox.admin.CleanAvatarStudioActivity::class.java
                                         )
                                     )
                                 },
@@ -569,114 +569,8 @@ fun AdminScreen(
                                     horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Text("🎬 2D Avatar Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-                                    Text("মাইকে কথা বলুন, কার্টুন অ্যাভাটার অনুকরণ করবে", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
-                                }
-                            }
-                            Surface(
-                                onClick = {
-                                    context.startActivity(
-                                        android.content.Intent(
-                                            context,
-                                            com.example.chatbox.admin.CartoonRigStudioActivity::class.java
-                                        )
-                                    )
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = com.example.ui.theme.ChatboxSoftLavender,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text("🎭 Cartoon Rig Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-                                    Text("টেক্সট/ভয়েস দিয়ে ভিসেম ও অঙ্গভঙ্গি অ্যানিমেশন", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
-                                }
-                            }
-                            Surface(
-                                onClick = {
-                                    context.startActivity(
-                                        android.content.Intent(
-                                            context,
-                                            com.example.chatbox.admin.NaturalVoiceAvatarStudioActivity::class.java
-                                        )
-                                    )
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = com.example.ui.theme.ChatboxSoftLavender,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text("🎙️ Natural Voice Avatar Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-                                    Text("নিজের ভয়েস + ন্যাচারাল ভয়েস পরিবর্তন + MP4", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
-                                }
-                            }
-                        }
-                        // Studio entry buttons for the all-in-one studio + board/drawable activities
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Surface(
-                                onClick = {
-                                    context.startActivity(
-                                        android.content.Intent(
-                                            context,
-                                            com.example.chatbox.admin.AllInOneAvatarStudioActivity::class.java
-                                        )
-                                    )
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = com.example.ui.theme.ChatboxSoftLavender,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text("🎬 All-In-One Avatar Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-                                    Text("প্রম্পট অ্যাকশন + ভয়েস/মিউজিক মিক্স + MP4", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
-                                }
-                            }
-                            Surface(
-                                onClick = {
-                                    com.example.chatbox.admin.AdminStudioLauncher.openBoardStudio(context)
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = com.example.ui.theme.ChatboxSoftLavender,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text("🧩 Avatar Board Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-                                    Text("Character/Voice/Cloths বার + লিপ-সিং বোর্ড", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
-                                }
-                            }
-                            Surface(
-                                onClick = {
-                                    com.example.chatbox.admin.AdminStudioLauncher.openDrawableStudio(context)
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                color = com.example.ui.theme.ChatboxSoftLavender,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text("🖼️ Drawable Avatar Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-                                    Text("ড্রয়াবল ছবির অ্যাভাটার + লিপ-সিং", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
+                                    Text("🧹 Clean Avatar Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+                                    Text("Character/Voice/Cloths বার + ভয়েস রেকর্ড + MP4/PNG", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
                                 }
                             }
                         }
