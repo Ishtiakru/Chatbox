@@ -105,6 +105,11 @@
             android:exported="false"
             android:label="Cartoon Rig Studio" />
 
+        <activity
+            android:name=".chatbox.admin.CapCutAvatarStudioActivity"
+            android:exported="false"
+            android:label="CapCut Avatar Studio" />
+
         <service
             android:name=".call.CallForegroundService"
             android:exported="false"

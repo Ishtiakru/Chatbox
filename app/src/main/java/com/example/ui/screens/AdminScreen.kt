@@ -595,6 +595,28 @@ fun AdminScreen(
                                     Text("টেক্সট/ভয়েস দিয়ে ভিসেম ও অঙ্গভঙ্গি অ্যানিমেশন", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
                                 }
                             }
+                            Surface(
+                                onClick = {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            context,
+                                            com.example.chatbox.admin.CapCutAvatarStudioActivity::class.java
+                                        )
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = com.example.ui.theme.ChatboxSoftLavender,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text("🎬 CapCut Avatar Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+                                    Text("ভয়েস প্রিসেট + টাইমলাইন + MP4 এক্সপোর্ট", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
+                                }
+                            }
                         }
                         CharacterDirectorScreen(
                             onFeedback = { msg, err -> feedback = msg to err }
