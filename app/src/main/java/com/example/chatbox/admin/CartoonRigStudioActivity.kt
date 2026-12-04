@@ -71,6 +71,7 @@ class CartoonRigStudioActivity : ComponentActivity(), TextToSpeech.OnInitListene
     private var isTtsSpeaking = false
     private var audioRecord: AudioRecord? = null
     private var tempExportFile: File? = null
+    private var videoRecorder: CanvasVideoRecorder? = null
     private var bgMode = 0 // 0 = Transparent PNG Grid, 1 = Green Screen (Chroma), 2 = Street Scene
 
     // ১২টি ভিন্ন ক্যারেক্টার
@@ -290,6 +291,10 @@ class CartoonRigStudioActivity : ComponentActivity(), TextToSpeech.OnInitListene
         tvStatus.text = "🔴 ভয়েস চলছে... কথা বলুন!"
         tempExportFile = File(cacheDir, "cartoon_rig_${System.currentTimeMillis()}.mp4")
 
+        // CanvasVideoRecorder দিয়ে ক্যানভাস ফ্রেম সরাসরি MP4 তে রেকর্ড করুন
+        videoRecorder = CanvasVideoRecorder(avatarView, width = 720, height = 1280, fps = 30)
+        videoRecorder?.startRecording(tempExportFile!!)
+
         val bufferSize = AudioRecord.getMinBufferSize(
             16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
         )
@@ -349,11 +354,19 @@ class CartoonRigStudioActivity : ComponentActivity(), TextToSpeech.OnInitListene
         } catch (e: Exception) {
             e.printStackTrace()
         }
+        videoRecorder?.stopRecording()
+        videoRecorder = null
     }
 
-    // গ্যালারিতে হাই-রেজোলিউশন ফ্রেম/ভিডিও সেভ করার ফাংশন
+    // গ্যালারিতে ভিডিও/PNG সেভ করার ফাংশন — রেকর্ড করা MP4 থাকলে সেটা সেভ করে,
+    // না থাকলে বর্তমান ফ্রেম স্বচ্ছ PNG হিসেবে সেভ করে
     private fun exportAnimationToGallery() {
-        // ক্যানভাসের বর্তমান ফ্রেমটি স্বচ্ছ PNG হিসেবে গ্যালারিতে সেভ (এবং ভিডিও রেকর্ডেড থাকলে MP4 সেভ)
+        // ১. রেকর্ড করা MP4 ফাইল থাকলে সরাসরি গ্যালারিতে সেভ
+        if (tempExportFile != null && tempExportFile!!.exists() && tempExportFile!!.length() > 0L) {
+            saveMp4ToGallery(this, tempExportFile)
+            return
+        }
+        // ২. অন্যথা ক্যানভাসের বর্তমান ফ্রেমটি স্বচ্ছ PNG হিসেবে গ্যালারিতে সেভ
         val bitmap = Bitmap.createBitmap(avatarView.width, avatarView.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         avatarView.isExportingTransparent = true
@@ -372,7 +385,7 @@ class CartoonRigStudioActivity : ComponentActivity(), TextToSpeech.OnInitListene
             contentResolver.openOutputStream(it)?.use { out ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
-            Toast.makeText(this, "ট্রান্সপারেন্ট PNG ও অ্যানিমেশন গ্যালারিতে সেভ হয়েছে!", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "ট্রান্সপারেন্ট PNG গ্যালারিতে সেভ হয়েছে!", Toast.LENGTH_LONG).show()
         }
     }
 
