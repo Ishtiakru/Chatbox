@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -27,6 +28,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.io.File
+import kotlin.concurrent.thread
 
 class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
@@ -176,9 +178,9 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
                 setBackgroundColor(android.graphics.Color.parseColor("#2A2A2A"))
                 setTextColor(android.graphics.Color.parseColor("#FFFFFF"))
                 setPadding(dp(8), dp(6), dp(8), dp(6))
-                layoutParams = GridLayout.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
                 )
             }
             btn.setOnClickListener {
@@ -367,10 +369,8 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
         val params = java.util.HashMap<String, String>().apply {
             put(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "CAPCUT_TTS_${System.currentTimeMillis()}")
         }
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params)
-        tvStatus.text = "Status: 🗣️ TTS বলছে... ($text)"
 
-        tts?.setOnUtteranceProgressListener(object : TextToSpeech.OnUtteranceProgressListener {
+        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) {
                 isTtsSpeaking = false
@@ -389,6 +389,9 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
                 tvStatus.text = "Status: TTS এর ক্ষেত্রে ত্রুটি"
             }
         })
+
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params)
+        tvStatus.text = "Status: 🗣️ TTS বলছে... ($text)"
     }
 
     // ──────────────── Mic recording ────────────────
@@ -413,7 +416,7 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
                     android.media.MediaRecorder.AudioSource.VOICE_RECORD,
                     44100,
                     android.media.AudioFormat.CHANNEL_IN_MONO,
-                    android.media.AudioFormat.ENCODING_AMR_NB,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT,
                     128 * 1024
                 )
                 audioRecord?.startRecording()
