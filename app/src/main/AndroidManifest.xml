@@ -96,9 +96,9 @@
         </activity>
 
         <activity
-            android:name=".chatbox.admin.CleanAvatarStudioActivity"
+            android:name=".chatbox.admin.HumanMotionAvatarStudioActivity"
             android:exported="false"
-            android:label="Clean Avatar Studio" />
+            android:label="Human Motion Avatar Studio" />
 
         <service
             android:name=".call.CallForegroundService"

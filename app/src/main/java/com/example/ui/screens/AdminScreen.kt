@@ -546,7 +546,7 @@ fun AdminScreen(
                     }
 
                     if (adminTab == "director") {
-                        // Clean Avatar Studio entry button
+                        // Human Motion Avatar Studio entry button
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -556,7 +556,7 @@ fun AdminScreen(
                                     context.startActivity(
                                         android.content.Intent(
                                             context,
-                                            com.example.chatbox.admin.CleanAvatarStudioActivity::class.java
+                                            com.example.chatbox.admin.HumanMotionAvatarStudioActivity::class.java
                                         )
                                     )
                                 },
@@ -569,8 +569,8 @@ fun AdminScreen(
                                     horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Text("🧹 Clean Avatar Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
-                                    Text("Character/Voice/Cloths বার + ভয়েস রেকর্ড + MP4/PNG", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
+                                    Text("🚶 Human Motion Avatar Studio", style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+                                    Text("Character/Voice/Cloths বার + ভয়েস + হাঁটা + MP4/PNG", style = MaterialTheme.typography.labelSmall, color = colors.inkSubtle)
                                 }
                             }
                         }
