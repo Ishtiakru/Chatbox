@@ -13,6 +13,7 @@ import com.example.data.model.ChatboxMessage
 import com.example.data.model.ChatboxReportEntry
 import com.example.data.model.ChatboxThread
 import com.example.data.model.LocalSairaSessionData
+import com.example.data.model.SAIRA_CHAT_RETENTION_MS
 import com.example.data.model.LocalUserProfile
 import com.example.data.model.ScheduledCallEntry
 import com.example.data.model.WorldLanguages
@@ -27,6 +28,8 @@ private val Context.appDataStore: DataStore<Preferences> by preferencesDataStore
 
 class AppPreferencesRepository(private val context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val notificationSoundKey = stringPreferencesKey("sms_notification_sound_v1")
+    private val ringtoneSoundKey = stringPreferencesKey("call_ringtone_sound_v1")
     private val loginLanguageKey = stringPreferencesKey("login_language")
     private val quickReactionKey = stringPreferencesKey("dm_quick_reaction")
     private val sairaNotificationRulesKey = stringPreferencesKey("saira_notification_rules_v1")
@@ -49,6 +52,8 @@ class AppPreferencesRepository(private val context: Context) {
     private val chatboxBlockedThreadsKey = stringPreferencesKey("chatbox_blocked_threads_v1")
     private val chatboxCallLogsKey = stringPreferencesKey("chatbox_call_logs_v1")
     private val chatboxFavoriteThreadsKey = stringPreferencesKey("chatbox_favorite_threads_v1")
+    private val chatboxArchivedThreadsKey = stringPreferencesKey("chatbox_archived_threads_v1")
+    private val chatboxDeletedAtKey = stringPreferencesKey("chatbox_deleted_at_v1")
     private val chatboxScheduledCallsKey = stringPreferencesKey("chatbox_scheduled_calls_v1")
     private val chatboxReportsKey = stringPreferencesKey("chatbox_reports_v1")
     private val localUserProfileKey = stringPreferencesKey("local_user_profile_v1")
@@ -57,13 +62,32 @@ class AppPreferencesRepository(private val context: Context) {
     private val profileAvatarsKey = stringPreferencesKey("profile_avatars_v1")
     private val dmPeerNicknamesKey = stringPreferencesKey("dm_peer_nicknames_v1")
     private val dmMutedPeersKey = stringPreferencesKey("dm_muted_peers_v1")
-    private val hasCompletedLoginKey = booleanPreferencesKey("has_completed_login_v1")
+    private val sairaOffThreadsKey = stringPreferencesKey("saira_off_threads_v1")
+    // v2: users who only had the old local-only login see the login screen once more
+    // so they can sign in for real (mobile number + SMS code).
+    private val hasCompletedLoginKey = booleanPreferencesKey("has_completed_login_v2")
     private val accountIdentifierKey = stringPreferencesKey("account_identifier_v1")
     private val accountPasswordHashKey = stringPreferencesKey("account_password_hash_v1")
 
     val loginLanguage: Flow<String> =
         context.appDataStore.data.map { prefs ->
             WorldLanguages.normalizeCode(prefs[loginLanguageKey] ?: "en-US")
+        }
+
+    /** The language the user explicitly picked (null = never picked → app's original texts). */
+    val chosenLanguage: Flow<String?> =
+        context.appDataStore.data.map { prefs ->
+            prefs[loginLanguageKey]?.let { WorldLanguages.normalizeCode(it) }
+        }
+
+    val notificationSound: Flow<String> =
+        context.appDataStore.data.map { prefs ->
+            prefs[notificationSoundKey] ?: "Default Chime"
+        }
+
+    val ringtoneSound: Flow<String> =
+        context.appDataStore.data.map { prefs ->
+            prefs[ringtoneSoundKey] ?: "Classic Phone"
         }
 
     val quickReaction: Flow<String> =
@@ -255,7 +279,9 @@ class AppPreferencesRepository(private val context: Context) {
         context.appDataStore.data.map { prefs ->
             val raw = prefs[localSairaSessionsKey] ?: return@map emptyList()
             try {
+                val cutoff = System.currentTimeMillis() - SAIRA_CHAT_RETENTION_MS
                 json.decodeFromString<List<LocalSairaSessionData>>(raw)
+                    .filter { it.updatedAtMs >= cutoff }
                     .sortedByDescending { it.updatedAtMs }
             } catch (_: Exception) {
                 emptyList()
@@ -312,6 +338,18 @@ class AppPreferencesRepository(private val context: Context) {
         val normalized = WorldLanguages.normalizeCode(languageCode)
         context.appDataStore.edit { prefs ->
             prefs[loginLanguageKey] = normalized
+        }
+    }
+
+    suspend fun setNotificationSound(sound: String) {
+        context.appDataStore.edit { prefs ->
+            prefs[notificationSoundKey] = sound
+        }
+    }
+
+    suspend fun setRingtoneSound(sound: String) {
+        context.appDataStore.edit { prefs ->
+            prefs[ringtoneSoundKey] = sound
         }
     }
 
@@ -461,6 +499,45 @@ class AppPreferencesRepository(private val context: Context) {
         }
     }
 
+    /** Chats moved to "Archived" (long-press → Archive), WhatsApp-style. */
+    val chatboxArchivedThreads: Flow<Set<String>> =
+        context.appDataStore.data.map { prefs ->
+            val raw = prefs[chatboxArchivedThreadsKey] ?: return@map emptySet()
+            runCatching { json.decodeFromString<Set<String>>(raw) }.getOrDefault(emptySet())
+        }
+
+    suspend fun setChatboxThreadArchived(threadId: String, archived: Boolean) {
+        val clean = threadId.trim()
+        if (clean.isEmpty()) return
+        context.appDataStore.edit { prefs ->
+            val current = prefs[chatboxArchivedThreadsKey]?.let {
+                runCatching { json.decodeFromString<Set<String>>(it) }.getOrNull()
+            }.orEmpty()
+            prefs[chatboxArchivedThreadsKey] = json.encodeToString(if (archived) current + clean else current - clean)
+        }
+    }
+
+    /**
+     * "Delete chat" (for me): thread id → time it was deleted. Messages sent before that time
+     * are not shown or synced again; the chat comes back only when a newer message arrives.
+     */
+    val chatboxDeletedAt: Flow<Map<String, Long>> =
+        context.appDataStore.data.map { prefs ->
+            val raw = prefs[chatboxDeletedAtKey] ?: return@map emptyMap()
+            runCatching { json.decodeFromString<Map<String, Long>>(raw) }.getOrDefault(emptyMap())
+        }
+
+    suspend fun setChatboxDeletedAt(threadId: String, atMs: Long) {
+        val clean = threadId.trim()
+        if (clean.isEmpty()) return
+        context.appDataStore.edit { prefs ->
+            val current = prefs[chatboxDeletedAtKey]?.let {
+                runCatching { json.decodeFromString<Map<String, Long>>(it) }.getOrNull()
+            }.orEmpty()
+            prefs[chatboxDeletedAtKey] = json.encodeToString(current + (clean to atMs))
+        }
+    }
+
     suspend fun setChatboxThreadFavorite(threadId: String, favorite: Boolean) {
         val clean = threadId.trim()
         if (clean.isEmpty()) return
@@ -498,7 +575,8 @@ class AppPreferencesRepository(private val context: Context) {
     }
 
     suspend fun saveLocalSairaSessions(sessions: List<LocalSairaSessionData>) {
-        val encoded = json.encodeToString(sessions.take(50))
+        val cutoff = System.currentTimeMillis() - SAIRA_CHAT_RETENTION_MS
+        val encoded = json.encodeToString(sessions.filter { it.updatedAtMs >= cutoff }.take(50))
         context.appDataStore.edit { prefs ->
             prefs[localSairaSessionsKey] = encoded
         }
@@ -534,6 +612,24 @@ class AppPreferencesRepository(private val context: Context) {
                 current[cleanUid] = cleanNick
             }
             prefs[dmPeerNicknamesKey] = json.encodeToString(current)
+        }
+    }
+
+    /** Chats where the owner turned Saira auto-reply OFF (DM settings switch). */
+    val sairaOffThreads: Flow<Set<String>> =
+        context.appDataStore.data.map { prefs ->
+            val raw = prefs[sairaOffThreadsKey] ?: return@map emptySet()
+            runCatching { json.decodeFromString<Set<String>>(raw) }.getOrDefault(emptySet())
+        }
+
+    suspend fun setThreadSairaOff(threadId: String, off: Boolean) {
+        val id = threadId.trim()
+        if (id.isEmpty()) return
+        context.appDataStore.edit { prefs ->
+            val current = prefs[sairaOffThreadsKey]?.let {
+                runCatching { json.decodeFromString<Set<String>>(it) }.getOrNull()
+            }.orEmpty()
+            prefs[sairaOffThreadsKey] = json.encodeToString(if (off) current + id else current - id)
         }
     }
 

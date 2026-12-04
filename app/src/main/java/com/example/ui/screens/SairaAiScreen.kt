@@ -4,6 +4,18 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import com.example.ui.components.SairaRichText
+import com.example.util.AiImagePrep
+import com.example.util.ImageSaver
+import com.example.util.PhotoFix
+import com.example.util.PhotoFixer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,6 +45,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.MarkChatUnread
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -63,7 +82,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import com.example.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -91,12 +110,22 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.ai.AiChatMessage
+import com.example.saira.ContactMatch
+import com.example.saira.PhoneAction
+import com.example.saira.PhoneApp
+import com.example.saira.PhoneCommand
+import com.example.saira.PhoneOutcome
+import com.example.saira.SairaAutoReplyEngine
+import com.example.saira.SairaAutomation
+import com.example.saira.SairaPhoneActions
+import com.example.saira.SairaPhoneCommandParser
 import com.example.data.ai.AiFallbackProviderKind
 import com.example.data.ai.SairaAiClient
 import com.example.data.ai.SairaPrompts
 import com.example.data.model.AiExchange
 import com.example.data.model.ChatboxThread
 import com.example.data.model.LocalSairaSessionData
+import com.example.data.model.SAIRA_CHAT_RETENTION_MS
 import com.example.data.model.SairaChatSession
 import com.example.data.repository.SairaSessionRepository
 import com.google.firebase.Timestamp
@@ -138,6 +167,16 @@ import kotlin.random.Random
 
 private const val SESSION_ROLLOVER_LIMIT = 20
 
+/** A phone action Saira is waiting on in the chat (confirmation, a name/number, the text, or a contact pick). */
+private data class ChatPhonePending(
+    val exId: String,
+    val cmd: PhoneCommand,
+    val stage: String, // "confirm" | "target" | "text" | "pick"
+    val number: String? = null,
+    val who: String = "",
+    val choices: List<ContactMatch> = emptyList()
+)
+
 private val starterPrompts = listOf(
     "বাংলায় একটি সুন্দর সময় অনুযায়ী সম্ভাষণ ও বার্তা লিখে দাও",
     "Explain quantum computing simply in 3 points",
@@ -148,6 +187,8 @@ private val starterPrompts = listOf(
 @Composable
 fun SairaAiScreen(
     currentUserId: String,
+    isOwner: Boolean = false,
+    ownerName: String = "",
     isOnline: Boolean,
     appUpdateActive: Boolean,
     onAppUpdateClick: () -> Unit,
@@ -172,18 +213,26 @@ fun SairaAiScreen(
     onDeleteLocalSession: (sessionId: String) -> Unit = {},
     dmThreads: List<ChatboxThread> = emptyList(),
     onTestAutoReply: (suspend (senderName: String, platform: SairaPlatform, incomingText: String) -> SairaAutoReplyTestResult)? = null,
-    onSimulateIncomingDm: ((threadId: String, messageText: String) -> Unit)? = null
+    onSimulateIncomingDm: ((threadId: String, messageText: String) -> Unit)? = null,
+    /** Admin/owner only: Saira's agent tab (GitHub/Firebase/Drive/Gallery). */
+    isAdminAgent: Boolean = false,
+    onApplyLiveConfig: suspend (String) -> Result<String> = { Result.failure(IllegalStateException("unavailable")) }
 ) {
     val colors = LocalChatboxColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var selectedSubTab by remember { mutableStateOf("chat") } // "chat" | "autoReply"
+    var selectedSubTab by remember { mutableStateOf("chat") } // "chat" | "autoReply" | "agent"
     var draft by remember { mutableStateOf("") }
     var exchanges by remember { mutableStateOf<List<AiExchange>>(emptyList()) }
     var isBusy by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var copiedId by remember { mutableStateOf<String?>(null) }
+    // Photos attached to the next message (Saira looks at them with Gemini vision).
+    var pendingImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val sairaImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) pendingImages = (pendingImages + uris).distinct().take(SAIRA_MAX_IMAGES)
+    }
 
     var sessionId by remember {
         mutableStateOf("saira_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}")
@@ -196,6 +245,29 @@ fun SairaAiScreen(
     var showDebugTokenDialog by remember { mutableStateOf(false) }
     var isRefreshingToken by remember { mutableStateOf(false) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
+    // Resume the last Saira chat (kept for 12 hours) when the user comes back
+    // to this tab or reopens the app.
+    var restoreDone by remember { mutableStateOf(false) }
+    // Owner mode unlocks when the owner chats from his account OR types his number.
+    var ownerUnlocked by remember { mutableStateOf(false) }
+    LaunchedEffect(localSessions) {
+        if (restoreDone) return@LaunchedEffect
+        if (exchanges.isNotEmpty() || isBusy) {
+            restoreDone = true
+            return@LaunchedEffect
+        }
+        val cutoff = System.currentTimeMillis() - SAIRA_CHAT_RETENTION_MS
+        val latest = localSessions
+            .filter { it.updatedAtMs >= cutoff && it.exchanges.isNotEmpty() }
+            .maxByOrNull { it.updatedAtMs }
+            ?: return@LaunchedEffect
+        sessionId = latest.id
+        sessionIsNew = false
+        exchanges = latest.exchanges.map {
+            AiExchange(id = it.id, question = it.question, answer = it.answer, isStreaming = false)
+        }
+        restoreDone = true
+    }
 
     val cloudSessions by remember(currentUserId) {
         if (currentUserId.isNotBlank()) sessionRepo.observeSessions(currentUserId)
@@ -203,8 +275,9 @@ fun SairaAiScreen(
     }.collectAsState(initial = emptyList())
 
     val savedSessions = remember(currentUserId, cloudSessions, localSessions) {
+        val cutoff = System.currentTimeMillis() - SAIRA_CHAT_RETENTION_MS
         if (currentUserId.isNotBlank()) {
-            cloudSessions
+            cloudSessions.filter { (it.updatedAt?.toDate()?.time ?: System.currentTimeMillis()) >= cutoff }
         } else {
             localSessions.map { s ->
                 SairaChatSession(
@@ -229,6 +302,7 @@ fun SairaAiScreen(
     }
 
     fun startNewThread(carryContext: String = "") {
+        restoreDone = true
         activeJob?.cancel()
         activeJob = null
         sessionId = "saira_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}"
@@ -240,6 +314,7 @@ fun SairaAiScreen(
     }
 
     fun openSavedSession(session: SairaChatSession) {
+        restoreDone = true
         activeJob?.cancel()
         showHistoryDialog = false
         isBusy = false
@@ -261,9 +336,214 @@ fun SairaAiScreen(
         }
     }
 
-    fun sendPrompt(rawQuestion: String) {
-        val question = rawQuestion.trim()
+    // ---- Saira phone assistant (calls, messages, answering calls, apps, screen) ----
+    var phonePending by remember { mutableStateOf<ChatPhonePending?>(null) }
+    var phoneHints by remember { mutableStateOf<Map<String, PhoneOutcome>>(emptyMap()) }
+    var permissionContinuation by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val phonePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        val next = permissionContinuation
+        permissionContinuation = null
+        next?.invoke()
+    }
+    val automationResult by SairaAutomation.results.collectAsState()
+    LaunchedEffect(automationResult) {
+        val r = automationResult ?: return@LaunchedEffect
+        if (exchanges.any { it.id == r.tag }) {
+            exchanges = exchanges.map { if (it.id == r.tag) it.copy(answer = it.answer + "\n" + r.message) else it }
+        }
+    }
+    var askAiAgain: (String) -> Unit = {}
+
+    fun setPhoneAnswer(exId: String, text: String, streaming: Boolean = false) {
+        exchanges = exchanges.map { if (it.id == exId) it.copy(answer = text, isStreaming = streaming) else it }
+    }
+
+    fun newPhoneExchange(question: String): String {
+        val id = "phone_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}"
+        draft = ""
+        errorMessage = null
+        exchanges = exchanges + AiExchange(id = id, question = question, answer = "…", isStreaming = true)
+        return id
+    }
+
+    fun withPhonePermissions(perms: List<String>, then: () -> Unit) {
+        if (perms.isEmpty()) then() else {
+            permissionContinuation = then
+            phonePermLauncher.launch(perms.toTypedArray())
+        }
+    }
+
+    fun runPhone(exId: String, cmd: PhoneCommand, number: String?, who: String) {
+        phonePending = null
+        val perms = SairaPhoneActions.permissionsFor(context, cmd).filter { it != Manifest.permission.READ_CONTACTS }
+        withPhonePermissions(perms) {
+            val out = SairaPhoneActions.execute(context, cmd, number, who, tag = exId)
+            setPhoneAnswer(exId, out.message)
+            if (out.needsAutomation || out.needsNotificationAccess) phoneHints = phoneHints + (exId to out)
+        }
+    }
+
+    fun askPhoneConfirm(exId: String, cmd: PhoneCommand, number: String?, who: String) {
+        if (!cmd.needsConfirmation) {
+            runPhone(exId, cmd, number, who)
+            return
+        }
+        phonePending = ChatPhonePending(exId, cmd, "confirm", number, who)
+        val label = if (number != null && who != number) "$who ($number)" else who
+        setPhoneAnswer(exId, SairaPhoneCommandParser.describe(cmd, label) + "\nনিচের বাটনে চাপুন বা \"হ্যাঁ\" / \"না\" লিখুন।")
+    }
+
+    fun resolvePhone(exId: String, cmd: PhoneCommand) {
+        if (cmd.needsTarget) {
+            phonePending = ChatPhonePending(exId, cmd, "target")
+            setPhoneAnswer(
+                exId,
+                when (cmd.action) {
+                    PhoneAction.MESSAGE -> "কাকে মেসেজ পাঠাব? নাম বা নম্বর লিখুন।"
+                    PhoneAction.OPEN_APP -> "কোন অ্যাপ খুলব?"
+                    else -> "কাকে কল দেব? নাম বা নম্বর লিখুন।"
+                }
+            )
+            return
+        }
+        if (cmd.needsText) {
+            phonePending = ChatPhonePending(exId, cmd, "text")
+            setPhoneAnswer(exId, "${cmd.target}-কে কী লিখব?")
+            return
+        }
+        val usesNumber = cmd.action in setOf(PhoneAction.CALL, PhoneAction.VIDEO_CALL, PhoneAction.MESSAGE) &&
+            cmd.app !in setOf(PhoneApp.MESSENGER, PhoneApp.IMO)
+        if (!usesNumber) { askPhoneConfirm(exId, cmd, null, cmd.target); return }
+        if (cmd.targetIsNumber) { askPhoneConfirm(exId, cmd, cmd.target, cmd.target); return }
+        val askContacts = SairaPhoneActions.isDeclared(context, Manifest.permission.READ_CONTACTS) &&
+            !SairaPhoneActions.granted(context, Manifest.permission.READ_CONTACTS)
+        withPhonePermissions(if (askContacts) listOf(Manifest.permission.READ_CONTACTS) else emptyList()) {
+            val matches = SairaPhoneActions.findContacts(context, cmd.target)
+            when {
+                matches.isEmpty() && cmd.app in setOf(PhoneApp.TELEGRAM, PhoneApp.VIBER) ->
+                    askPhoneConfirm(exId, cmd, null, cmd.target)
+                matches.isEmpty() -> {
+                    phonePending = ChatPhonePending(exId, cmd.copy(target = ""), "target")
+                    setPhoneAnswer(
+                        exId,
+                        if (!SairaPhoneActions.granted(context, Manifest.permission.READ_CONTACTS)) {
+                            "Contacts-এর অনুমতি ছাড়া নাম দিয়ে খুঁজতে পারি না — নম্বরটা লিখুন।"
+                        } else "\"${cmd.target}\" নামে কোনো কন্টাক্ট পাইনি — নম্বরটা লিখুন।"
+                    )
+                }
+                matches.size == 1 || matches[0].name.equals(cmd.target, ignoreCase = true) ->
+                    askPhoneConfirm(exId, cmd, matches[0].number, matches[0].name)
+                else -> {
+                    phonePending = ChatPhonePending(exId, cmd, "pick", choices = matches)
+                    setPhoneAnswer(exId, "কোন ${cmd.target}? নিচে থেকে বেছে নিন:")
+                }
+            }
+        }
+    }
+
+    /** Handles phone requests typed in the chat; returns false when it's a normal question. */
+    fun handlePhoneMessage(question: String): Boolean {
+        val pend = phonePending
+        if (pend != null) {
+            when (pend.stage) {
+                "confirm" -> {
+                    if (SairaPhoneCommandParser.isYes(question)) {
+                        runPhone(newPhoneExchange(question), pend.cmd, pend.number, pend.who); return true
+                    }
+                    if (SairaPhoneCommandParser.isNo(question)) {
+                        phonePending = null
+                        setPhoneAnswer(newPhoneExchange(question), "ঠিক আছে, বাতিল করলাম।"); return true
+                    }
+                    phonePending = null
+                }
+                "text" -> {
+                    phonePending = null
+                    if (SairaPhoneCommandParser.isNo(question)) {
+                        setPhoneAnswer(newPhoneExchange(question), "ঠিক আছে, বাতিল করলাম।"); return true
+                    }
+                    resolvePhone(newPhoneExchange(question), pend.cmd.copy(text = question)); return true
+                }
+                "target" -> {
+                    phonePending = null
+                    if (SairaPhoneCommandParser.isNo(question)) {
+                        setPhoneAnswer(newPhoneExchange(question), "ঠিক আছে, বাতিল করলাম।"); return true
+                    }
+                    if (SairaPhoneCommandParser.parse(question) == null) {
+                        val n = SairaPhoneCommandParser.extractNumber(SairaPhoneCommandParser.normalize(question))
+                        resolvePhone(newPhoneExchange(question), pend.cmd.copy(target = n ?: question.trim()))
+                        return true
+                    }
+                }
+                "pick" -> {
+                    val idx = SairaPhoneCommandParser.digitsOf(SairaPhoneCommandParser.normalize(question)).toIntOrNull()
+                    val choice = idx?.let { pend.choices.getOrNull(it - 1) }
+                        ?: pend.choices.firstOrNull { it.name.equals(question.trim(), ignoreCase = true) }
+                    if (choice != null) {
+                        askPhoneConfirm(newPhoneExchange(question), pend.cmd, choice.number, choice.name); return true
+                    }
+                    phonePending = null
+                    if (SairaPhoneCommandParser.isNo(question)) {
+                        setPhoneAnswer(newPhoneExchange(question), "ঠিক আছে, বাতিল করলাম।"); return true
+                    }
+                }
+            }
+        }
+        val local = SairaPhoneCommandParser.parse(question)
+        if (local != null) {
+            val id = newPhoneExchange(question)
+            if (local.needsText && isOnline) {
+                scope.launch {
+                    val ai = SairaPhoneActions.extractWithAi(question)
+                    resolvePhone(id, if (ai != null && ai.text.isNotBlank()) local.copy(text = ai.text) else local)
+                }
+            } else resolvePhone(id, local)
+            return true
+        }
+        if (isOnline && SairaPhoneCommandParser.mightBeCommand(question)) {
+            val id = newPhoneExchange(question)
+            isBusy = true
+            scope.launch {
+                val ai = SairaPhoneActions.extractWithAi(question)
+                isBusy = false
+                if (ai == null) {
+                    exchanges = exchanges.filterNot { it.id == id }
+                    askAiAgain(question)
+                } else resolvePhone(id, ai)
+            }
+            return true
+        }
+        return false
+    }
+
+    fun sendPrompt(rawQuestion: String, skipPhone: Boolean = false, images: List<Uri> = emptyList()) {
+        // The owner can simply message Saira his API keys — she cuts them out (never shown,
+        // never saved, never sent to an AI), tests them and installs them herself.
+        if (isOwner && !isBusy && images.isEmpty()) {
+            val intake = com.example.agent.KeyIntake.extract(rawQuestion.trim())
+            if (intake.keys.isNotEmpty()) {
+                val keyExId = "keys_${System.currentTimeMillis()}"
+                draft = ""
+                isBusy = true
+                errorMessage = null
+                exchanges = exchanges + AiExchange(
+                    id = keyExId,
+                    question = "🔑 ${intake.keys.size}টা key (লুকানো)" + intake.redacted.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty(),
+                    answer = "পরীক্ষা করে বসাচ্ছি…",
+                    isStreaming = true
+                )
+                scope.launch {
+                    val report = runCatching { com.example.agent.KeyIntake.install(context, intake.keys) }
+                        .getOrElse { "key বসাতে সমস্যা হয়েছে: ${it.message}" }
+                    exchanges = exchanges.map { if (it.id == keyExId) it.copy(answer = report, isStreaming = false) else it }
+                    isBusy = false
+                }
+                return
+            }
+        }
+        val question = rawQuestion.trim().ifEmpty { if (images.isNotEmpty()) "এই ছবিটা দেখে বলো" else "" }
         if (isBusy || question.isEmpty() || question.length > 2000) return
+        restoreDone = true
+        if (!skipPhone && images.isEmpty() && handlePhoneMessage(question)) return
 
         if (!isOnline) {
             errorMessage = "অফলাইন · Saira AI-এর সাথে চ্যাট করতে ইন্টারনেট সংযোগ চালু করুন।"
@@ -304,23 +584,77 @@ fun SairaAiScreen(
             }
         }
 
+        if (isOwner || SairaPrompts.messageNamesOwner(question)) ownerUnlocked = true
+        val ownerActive = isOwner || ownerUnlocked
         val turnPrompt = SairaPrompts.buildTurnPrompt(
             question = question,
             isFirstTurn = isFirstTurn,
-            isContinuation = activeContextNote.isNotEmpty()
+            isContinuation = activeContextNote.isNotEmpty(),
+            ownerLabel = if (ownerActive) ownerName.ifBlank { "owner" } else ""
         )
 
         draft = ""
+        if (images.isNotEmpty()) pendingImages = emptyList()
         isBusy = true
         errorMessage = null
-        exchanges = prevExchanges + AiExchange(id = exId, question = question, answer = "", isStreaming = true)
+        exchanges = prevExchanges + AiExchange(
+            id = exId, question = question, answer = "", isStreaming = true,
+            images = images.map { it.toString() }
+        )
+        val savedQuestion = if (images.isNotEmpty()) "📷 ${images.size}টি ছবি · $question" else question
 
         activeJob = scope.launch {
             val accumulated = StringBuilder()
+            var imageFailure: String? = null
             try {
-                withTimeout(50_000L) {
-                    SairaAiClient.stream(
-                        systemInstruction = SairaPrompts.chatSystemInstruction,
+                withTimeout(if (images.isNotEmpty()) 120_000L else 70_000L) {
+                    if (images.isNotEmpty() && PhotoFix.wantsStraighten(question)) {
+                        // "Straighten / scan / enhance this picture": Saira finds the page or the
+                        // tilt, flattens it accurately and improves the quality.
+                        val fixed = images.take(4).mapNotNull { uri ->
+                            PhotoFixer.fix(context, uri) { img ->
+                                SairaAiClient.completeWithImages(
+                                    systemInstruction = "You locate documents and horizons in photos. Reply with JSON only.",
+                                    history = emptyList(),
+                                    prompt = PhotoFix.VISION_PROMPT,
+                                    images = listOf(img)
+                                )
+                            }
+                        }
+                        if (fixed.isNotEmpty()) {
+                            val reply = buildString {
+                                append(if (fixed.size == 1) "✅ ছবিটা সোজা ও পরিষ্কার করে দিয়েছি!\n" else "✅ ${fixed.size}টা ছবি সোজা ও পরিষ্কার করে দিয়েছি!\n")
+                                fixed.forEach { f -> append("• ${f.how} → ${f.width}×${f.height}px, কনট্রাস্ট + শার্পনেস বাড়ানো\n") }
+                                if (fixed.size < images.take(4).size) append("• ${images.take(4).size - fixed.size}টা ছবি খোলা যায়নি\n")
+                                append("📁 গ্যালারির Pictures/Chatbox-এ সেভ হয়েছে। ছবিতে চাপ দিলে খুলবে, নিচে শেয়ারও করতে পারবেন।")
+                            }
+                            accumulated.append(reply)
+                            exchanges = exchanges.map { item ->
+                                if (item.id == exId) item.copy(answer = reply, isStreaming = true, answerImages = fixed.map { it.uri.toString() }) else item
+                            }
+                        } else {
+                            imageFailure = "ছবিটা সোজা করা যায়নি — আরেকবার ছবিটা বেছে নিন।"
+                        }
+                    } else if (images.isNotEmpty()) {
+                        // Saira really LOOKS at the photo(s) (Gemini vision via the key pool).
+                        val prepared = images.mapNotNull { AiImagePrep.fromUri(context, it) }
+                        val reply = if (prepared.isEmpty()) "" else SairaAiClient.completeWithImages(
+                            systemInstruction = SairaPrompts.chatSystemInstructionFor(ownerActive),
+                            history = historyForModel,
+                            prompt = turnPrompt + "\n" + SairaPrompts.visionGuidance,
+                            images = prepared
+                        )
+                        if (reply.isNotBlank()) {
+                            accumulated.append(reply)
+                            exchanges = exchanges.map { item ->
+                                if (item.id == exId) item.copy(answer = reply, isStreaming = true) else item
+                            }
+                        } else {
+                            imageFailure = if (prepared.isEmpty()) "ছবিটা খোলা যায়নি — আরেকবার ছবিটা বেছে নিন।"
+                            else "Saira এই মুহূর্তে ছবিটা দেখতে পারছে না। একটু পরে আবার পাঠান।"
+                        }
+                    } else SairaAiClient.stream(
+                        systemInstruction = SairaPrompts.chatSystemInstructionFor(ownerActive),
                         history = historyForModel,
                         prompt = turnPrompt
                     ).collect { chunk ->
@@ -348,24 +682,30 @@ fun SairaAiScreen(
                             sessionId = activeSessionId,
                             isNewSession = activeIsNew,
                             title = title,
-                            question = question,
+                            question = savedQuestion,
                             answer = finalAnswer,
                             sequence = prevExchanges.size
                         )
-                    } else {
-                        onSaveLocalExchange(activeSessionId, title, question, finalAnswer)
                     }
+                    // Always keep a local copy so the chat survives leaving the
+                    // Saira tab / closing the app (visible for 12 hours).
+                    onSaveLocalExchange(activeSessionId, title, savedQuestion, finalAnswer)
                 } else {
                     exchanges = exchanges.filterNot { it.id == exId }
-                    if (draft.isEmpty()) draft = question
-                    errorMessage = "Saira returned an empty response. Please try again."
+                    if (images.isNotEmpty()) {
+                        // Give the photos back so one tap re-sends them.
+                        if (pendingImages.isEmpty()) pendingImages = images
+                        if (draft.isEmpty() && rawQuestion.isNotBlank()) draft = rawQuestion.trim()
+                    } else if (draft.isEmpty()) draft = question
+                    errorMessage = imageFailure ?: "Saira এই মুহূর্তে উত্তর দিতে পারছে না। একটু পরে আবার চেষ্টা করুন।"
                 }
             } catch (e: TimeoutCancellationException) {
                 exchanges = exchanges
                     .filter { it.id != exId || it.answer.isNotEmpty() }
                     .map { it.copy(isStreaming = false) }
                 if (accumulated.isEmpty() && draft.isEmpty()) draft = question
-                errorMessage = e.message ?: "Saira AI timed out. Please try again."
+                if (accumulated.isEmpty() && images.isNotEmpty() && pendingImages.isEmpty()) pendingImages = images
+                errorMessage = "Saira এই মুহূর্তে একটু ধীরগতির। অল্পক্ষণ পর আবার লিখুন।"
             } catch (_: CancellationException) {
                 exchanges = exchanges
                     .filter { it.id != exId || it.answer.isNotEmpty() }
@@ -375,7 +715,8 @@ fun SairaAiScreen(
                     .filter { it.id != exId || it.answer.isNotEmpty() }
                     .map { it.copy(isStreaming = false) }
                 if (accumulated.isEmpty() && draft.isEmpty()) draft = question
-                errorMessage = e.message ?: "Saira AI is temporarily unavailable."
+                if (accumulated.isEmpty() && images.isNotEmpty() && pendingImages.isEmpty()) pendingImages = images
+                errorMessage = "Saira এখন অনলাইন নেই মনে হচ্ছে। অল্পক্ষণ পর আবার চেষ্টা করুন।"
             } finally {
                 isBusy = false
                 activeJob = null
@@ -383,12 +724,16 @@ fun SairaAiScreen(
         }
     }
 
+    askAiAgain = { q -> sendPrompt(q, skipPhone = true) }
+
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background)
             .imePadding()
     ) {
+        val activeRuleCount = rules.count { it.enabled }
         // Meta-AI Styled Top Header
         Surface(color = colors.surface) {
             Row(
@@ -412,10 +757,12 @@ fun SairaAiScreen(
                             maxLines = 1
                         )
                         Text(
-                            text = if (rolloverCount > 0) {
-                                "${currentTimeInfo.bengaliGreeting} · Thread ${rolloverCount + 1}"
-                            } else {
-                                "${currentTimeInfo.bengaliGreeting} · Always on Free AI"
+                            text = when {
+                                selectedSubTab == "autoReply" ->
+                                    if (activeRuleCount > 0) "Auto-Reply · $activeRuleCount টা নিয়ম চালু" else "Auto-Reply"
+                                selectedSubTab == "agent" -> "Agent · Admin"
+                                rolloverCount > 0 -> "${currentTimeInfo.bengaliGreeting} · Thread ${rolloverCount + 1}"
+                                else -> "${currentTimeInfo.bengaliGreeting} · Always on Free AI"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSubtle,
@@ -430,48 +777,53 @@ fun SairaAiScreen(
                         appUpdateActive = appUpdateActive,
                         onUpdateClick = onAppUpdateClick
                     )
-                    Surface(
-                        color = colors.fieldBg,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.border)
-                    ) {
-                        Row(modifier = Modifier.padding(2.dp)) {
-                            Surface(
-                                onClick = { selectedSubTab = "chat" },
-                                color = if (selectedSubTab == "chat") Color.White else Color.Transparent,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.testTag("saira_subtab_chat")
-                            ) {
-                                Text(
-                                    text = "Chat",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (selectedSubTab == "chat") ChatboxPrimary else colors.inkMuted,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                            Surface(
-                                onClick = { selectedSubTab = "autoReply" },
-                                color = if (selectedSubTab == "autoReply") Color.White else Color.Transparent,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.testTag("saira_subtab_rules")
-                            ) {
-                                val activeRules = rules.count { it.enabled }
-                                Text(
-                                    text = if (activeRules > 0) "Auto-Reply ($activeRules)" else "Auto-Reply",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (selectedSubTab == "autoReply") ChatboxPrimary else colors.inkMuted,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                    }
-
                     if (selectedSubTab == "chat") {
                         IconButton(
                             onClick = { showHistoryDialog = true },
                             modifier = Modifier.testTag("saira_history_button")
                         ) {
                             Icon(Icons.Rounded.History, contentDescription = "Saved threads", tint = ChatboxPrimary)
+                        }
+                    }
+                    // Chat / Auto-Reply / Agent live in one menu instead of a crowded tab strip.
+                    Box {
+                        var sectionMenuOpen by remember { mutableStateOf(false) }
+                        IconButton(
+                            onClick = { sectionMenuOpen = true },
+                            modifier = Modifier.testTag("saira_menu_button")
+                        ) {
+                            Icon(Icons.Rounded.Menu, contentDescription = "Saira menu", tint = ChatboxPrimary)
+                        }
+                        DropdownMenu(
+                            expanded = sectionMenuOpen,
+                            onDismissRequest = { sectionMenuOpen = false },
+                            shape = RoundedCornerShape(18.dp),
+                            containerColor = colors.surface,
+                            modifier = Modifier.testTag("saira_section_menu")
+                        ) {
+                            SairaSectionItem(
+                                icon = Icons.Rounded.ChatBubbleOutline,
+                                title = "Chat",
+                                subtitle = "Saira-র সাথে কথা বলুন",
+                                selected = selectedSubTab == "chat",
+                                tag = "saira_subtab_chat"
+                            ) { selectedSubTab = "chat"; sectionMenuOpen = false }
+                            SairaSectionItem(
+                                icon = Icons.Rounded.MarkChatUnread,
+                                title = if (activeRuleCount > 0) "Auto-Reply ($activeRuleCount)" else "Auto-Reply",
+                                subtitle = "আপনার হয়ে মেসেজের উত্তর",
+                                selected = selectedSubTab == "autoReply",
+                                tag = "saira_subtab_rules"
+                            ) { selectedSubTab = "autoReply"; sectionMenuOpen = false }
+                            if (isAdminAgent) {
+                                SairaSectionItem(
+                                    icon = Icons.Rounded.AutoAwesome,
+                                    title = "Agent",
+                                    subtitle = "অ্যাপ বদলানো ও আপডেট (Admin)",
+                                    selected = selectedSubTab == "agent",
+                                    tag = "saira_subtab_agent"
+                                ) { selectedSubTab = "agent"; sectionMenuOpen = false }
+                            }
                         }
                     }
                 }
@@ -669,12 +1021,33 @@ fun SairaAiScreen(
                                     ),
                                     modifier = Modifier.widthIn(max = 320.dp)
                                 ) {
-                                    Text(
-                                        text = ex.question,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                                    )
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (ex.images.isNotEmpty()) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                ex.images.forEach { img ->
+                                                    AsyncImage(
+                                                        model = img,
+                                                        contentDescription = "Photo",
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier
+                                                            .size(if (ex.images.size == 1) 180.dp else 84.dp)
+                                                            .clip(RoundedCornerShape(14.dp))
+                                                            .background(Color.White.copy(alpha = 0.15f))
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        SelectionContainer {
+                                            Text(
+                                                text = ex.question,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -703,21 +1076,66 @@ fun SairaAiScreen(
                                         border = BorderStroke(1.dp, colors.border),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(
-                                            text = if (ex.answer.isEmpty() && ex.isStreaming) {
-                                                "Thinking…"
-                                            } else {
-                                                ex.answer
+                                        if (ex.answer.isEmpty() && ex.isStreaming) {
+                                            Text(
+                                                text = if (ex.images.isNotEmpty()) "ছবিটা দেখছি…" else "Thinking…",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.inkSubtle,
+                                                modifier = Modifier.padding(14.dp)
+                                            )
+                                        } else {
+                                            // Long-press to select any part of the answer and copy it;
+                                            // links open the site / its app directly.
+                                            SelectionContainer {
+                                                SairaRichText(
+                                                    text = ex.answer,
+                                                    color = colors.ink,
+                                                    modifier = Modifier
+                                                        .padding(14.dp)
+                                                        .testTag("saira_answer_text")
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (ex.answerImages.isNotEmpty()) {
+                                        ex.answerImages.forEach { img ->
+                                            AsyncImage(
+                                                model = img,
+                                                contentDescription = "Saira-র ঠিক করা ছবি",
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 420.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(colors.surface)
+                                                    .clickable {
+                                                        runCatching {
+                                                            context.startActivity(
+                                                                Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(img), "image/*")
+                                                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                            )
+                                                        }
+                                                    }
+                                                    .testTag("saira_answer_image")
+                                            )
+                                            TextButton(onClick = { ImageSaver.share(context, Uri.parse(img), "Saira AI দিয়ে সোজা করা ছবি", "ছবি শেয়ার করুন") }) {
+                                                Text("↗ ছবিটা শেয়ার করুন", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                    val pend = phonePending
+                                    if (pend != null && pend.exId == ex.id) {
+                                        SairaPhoneButtons(
+                                            pending = pend,
+                                            onConfirm = { runPhone(ex.id, pend.cmd, pend.number, pend.who) },
+                                            onCancel = {
+                                                phonePending = null
+                                                setPhoneAnswer(ex.id, ex.answer.substringBefore("\n") + "\nবাতিল করেছি।")
                                             },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (ex.answer.isEmpty() && ex.isStreaming) {
-                                                colors.inkSubtle
-                                            } else {
-                                                colors.ink
-                                            },
-                                            modifier = Modifier.padding(14.dp)
+                                            onPick = { c -> askPhoneConfirm(ex.id, pend.cmd, c.number, c.name) }
                                         )
                                     }
+                                    phoneHints[ex.id]?.let { hint -> SairaPhoneHints(hint) }
                                     if (!ex.isStreaming && ex.answer.isNotEmpty()) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                             TextButton(
@@ -765,6 +1183,49 @@ fun SairaAiScreen(
                 }
             }
 
+            if (pendingImages.isNotEmpty()) {
+                Surface(color = colors.surface) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp)
+                            .testTag("saira_pending_photos"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        pendingImages.forEach { uri ->
+                            Box(modifier = Modifier.size(64.dp)) {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = "Photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.border)
+                                )
+                                Surface(
+                                    onClick = { pendingImages = pendingImages - uri },
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.6f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(3.dp)
+                                        .size(20.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = Color.White, modifier = Modifier.padding(2.dp))
+                                }
+                            }
+                        }
+                        Text(
+                            text = "${pendingImages.size}/$SAIRA_MAX_IMAGES · ছবি নিয়ে কিছু লিখুন বা সরাসরি পাঠান",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkSubtle
+                        )
+                    }
+                }
+            }
             // Meta AI Floating Gradient Pill Composer
             Surface(color = colors.surface) {
                 Row(
@@ -774,7 +1235,15 @@ fun SairaAiScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SairaMetaOrb(size = 24.dp, animate = isBusy)
+                    IconButton(
+                        onClick = { sairaImagePicker.launch("image/*") },
+                        enabled = !isBusy && pendingImages.size < SAIRA_MAX_IMAGES,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .testTag("saira_add_photo_button")
+                    ) {
+                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "ছবি যোগ করুন", tint = ChatboxPrimary)
+                    }
                     OutlinedTextField(
                         value = draft,
                         onValueChange = { draft = it.take(2000) },
@@ -811,7 +1280,9 @@ fun SairaAiScreen(
                                         listOf(MetaOrbPurple, MetaOrbIndigo, MetaOrbCyan)
                                     )
                                 )
-                                .clickable(enabled = draft.isNotBlank()) { sendPrompt(draft) }
+                                .clickable(enabled = draft.isNotBlank() || pendingImages.isNotEmpty()) {
+                                    sendPrompt(draft, images = pendingImages)
+                                }
                                 .testTag("saira_send_button"),
                             contentAlignment = Alignment.Center
                         ) {
@@ -824,6 +1295,12 @@ fun SairaAiScreen(
                     }
                 }
             }
+        } else if (selectedSubTab == "agent" && isAdminAgent) {
+            SairaAgentPanel(
+                isOnline = isOnline,
+                firebaseUid = currentUserId,
+                onApplyLiveConfig = onApplyLiveConfig
+            )
         } else {
             AutoReplyAndBackupTab(
                 oneMinAutoReplyEnabled = oneMinAutoReplyEnabled,
@@ -929,11 +1406,41 @@ private fun AutoReplyAndBackupTab(
     var locationPermGranted by remember {
         mutableStateOf(SairaLocationHelper.hasLocationPermission(context))
     }
+    val automationAvailable = remember { SairaAutoReplyEngine.isFullEdition(context) }
+    var setupAttempts by remember { mutableIntStateOf(0) }
+    var lastAutoReplyStatus by remember { mutableStateOf(SairaAutoReplyEngine.lastStatus(context)) }
+    fun postNotifMissing(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+        android.content.pm.PackageManager.PERMISSION_GRANTED
+    var needsNotifPermission by remember { mutableStateOf(postNotifMissing()) }
+    val postNotifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        needsNotifPermission = postNotifMissing()
+        com.example.saira.SairaKeepAliveService.sync(context, fromForeground = true)
+    }
+    var automationEnabled by remember {
+        mutableStateOf(SairaAutomation.isEnabled(context))
+    }
+    var batteryUnrestricted by remember {
+        mutableStateOf(SairaAutoReplyEngine.isBatteryOptimizationIgnored(context))
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 locationPermGranted = SairaLocationHelper.hasLocationPermission(context)
+                automationEnabled = SairaAutomation.isEnabled(context)
+                batteryUnrestricted = SairaAutoReplyEngine.isBatteryOptimizationIgnored(context)
+                lastAutoReplyStatus = SairaAutoReplyEngine.lastStatus(context)
+                needsNotifPermission = postNotifMissing()
+                if (automationEnabled) {
+                    // Just enabled during setup -> one system "Allow" dialog for reliable background replies.
+                    if (setupAttempts > 0 && !batteryUnrestricted) {
+                        setupAttempts = 0
+                        SairaAutoReplyEngine.requestIgnoreBatteryOptimization(context)
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -941,15 +1448,24 @@ private fun AutoReplyAndBackupTab(
     }
 
     val locationPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        locationPermGranted = granted
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        locationPermGranted = result.values.any { it } || SairaLocationHelper.hasLocationPermission(context)
+        if (locationPermGranted) {
+            // Re-enter foreground with the location type so screen-off replies get live location.
+            com.example.saira.SairaKeepAliveService.sync(context, fromForeground = true)
+        }
+    }
+    val requestLocationPermission = {
+        locationPermLauncher.launch(
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        )
     }
 
     var contactDraft by remember { mutableStateOf("") }
     var platformDraft by remember { mutableStateOf(SairaPlatform.ANY) }
     var guidanceDraft by remember { mutableStateOf("") }
-    var allowLocationDraft by remember { mutableStateOf(false) }
+    var allowLocationDraft by remember { mutableStateOf(true) }
     var useAiReplyDraft by remember { mutableStateOf(true) }
 
     var testSenderDraft by remember { mutableStateOf("Sazzad Jony") }
@@ -1038,32 +1554,170 @@ private fun AutoReplyAndBackupTab(
             }
         }
 
-        // 2. Play Protect Safe Mode (no external notification interception)
+        // 2. WhatsApp / Messenger auto-reply (Notification Access)
         Card(
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = colors.surface),
             border = BorderStroke(1.dp, colors.border),
             modifier = Modifier.testTag("saira_play_protect_status")
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = ChatboxUpdateGreen)
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(Icons.Rounded.Notifications, contentDescription = null, tint = ChatboxPrimary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "WhatsApp ও Messenger অটো-রিপ্লাই",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.ink
+                        )
+                        Text(
+                            text = "কেউ WhatsApp/Messenger-এ মেসেজ দিলে আপনি ১০ সেকেন্ডে উত্তর না দিলে সায়রা আপনার হয়ে উত্তর দেবে। নিচে নাম সেট না করলে সবাইকে উত্তর দেবে।",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted
+                        )
+                    }
+                    Switch(
+                        checked = notifAutoReplyEnabled,
+                        onCheckedChange = { enabled ->
+                            onChangeNotifAutoReply(enabled)
+                            if (enabled && automationAvailable && !automationEnabled) {
+                                SairaAutomation.openSettings(context)
+                            }
+                        },
+                        modifier = Modifier.testTag("saira_notif_reply_switch")
+                    )
+                }
+
+                HorizontalDivider(color = colors.border)
+
+                if (!automationAvailable) {
+                    NoticeBanner(
+                        text = "এই সাধারণ Chatbox-এ WhatsApp/Messenger অটো-রিপ্লাই নেই। Chatbox-এর ভেতরের মেসেজে সায়রা ঠিকই উত্তর দেবে। WhatsApp/Messenger-এ অটো-রিপ্লাই চাইলে নিচের ধাপ করুন:",
+                        isError = true
+                    )
                     Text(
-                        text = "Play Protect সুরক্ষিত মোড চালু আছে",
-                        style = MaterialTheme.typography.titleSmall,
+                        text = "Full Chatbox ডাউনলোড করে install করুন (আপনার সব chat ও সেটিং থাকবে)। ইনস্টল করার পর Saira Automation চালু করতে হবে।",
+                        style = MaterialTheme.typography.bodySmall,
                         color = colors.ink
                     )
-                    Text(
-                        text = "ডিভাইসের নিরাপত্তার জন্য বাহ্যিক Notification Access অনুমতি সরানো হয়েছে। Chatbox-এর ভেতরের ১০-সেকেন্ড অটো-রিপ্লাই, নিয়ম ও AI সবসময় নিরাপদভাবে কাজ করবে।",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkMuted
-                    )
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        android.net.Uri.parse(SairaAutoReplyEngine.FULL_EDITION_URL)
+                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag("saira_full_edition_button")
+                    ) {
+                        Text("২) Full Chatbox ডাউনলোড করুন")
+                    }
+                } else {
+                    val ready = notifAutoReplyEnabled && SairaAutomation.isReady(context)
+                    if (ready) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.testTag("saira_whatsapp_ready")
+                        ) {
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = ChatboxUpdateGreen)
+                            Text(
+                                text = "চালু আছে — WhatsApp/Messenger-এ আপনি ১০ সেকেন্ডে উত্তর না দিলে সায়রা উত্তর দেবে।",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ChatboxUpdateGreen
+                            )
+                        }
+                        if (!batteryUnrestricted) {
+                            NoticeBanner(
+                                text = "স্ক্রিন লক থাকলে ফোন ব্যাটারি বাঁচাতে সায়রাকে থামিয়ে রাখে, তাই উত্তর দেরিতে যায়। নিচের বাটন চাপুন → Allow দিন, তাহলে স্ক্রিন লক থাকলেও ১০ সেকেন্ডে উত্তর যাবে।",
+                                isError = true
+                            )
+                            Button(
+                                onClick = { SairaAutoReplyEngine.requestIgnoreBatteryOptimization(context) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("saira_battery_button")
+                            ) {
+                                Text("স্ক্রিন লক অবস্থায় ১০ সেকেন্ডে উত্তর: Allow দিন")
+                            }
+                        }
+                        if (needsNotifPermission) {
+                            OutlinedButton(
+                                onClick = { postNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("saira_post_notif_button")
+                            ) {
+                                Text("\"Saira Auto-Reply চালু\" নোটিফিকেশন দেখাতে অনুমতি দিন")
+                            }
+                        }
+                        Text(
+                            text = if (com.example.saira.SairaKeepAliveService.isRunning) {
+                                "Background সার্ভিস: চালু ✓"
+                            } else {
+                                "Background সার্ভিস: বন্ধ — Chatbox একবার খুলে রাখুন"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (com.example.saira.SairaKeepAliveService.isRunning) ChatboxUpdateGreen else ChatboxErrorInk,
+                            modifier = Modifier.testTag("saira_keepalive_status")
+                        )
+                        if (lastAutoReplyStatus.isNotBlank()) {
+                            Text(
+                                text = "শেষ অবস্থা: $lastAutoReplyStatus",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkMuted,
+                                modifier = Modifier.testTag("saira_autoreply_last_status")
+                            )
+                        }
+                        if (SairaAutoReplyEngine.hasOemAutostartScreen()) {
+                            TextButton(
+                                onClick = { SairaAutoReplyEngine.openOemAutostartSettings(context) },
+                                modifier = Modifier.testTag("saira_autostart_button")
+                            ) {
+                                Text("সব app clear করলেও চালু রাখতে: এখানে চাপুন → Chatbox-এর Autostart চালু করুন")
+                            }
+                        }
+                    } else {
+                        val needsRestrictedStep = !automationEnabled && setupAttempts >= 1 &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                        Text(
+                            text = when {
+                                needsRestrictedStep ->
+                                    "সুইচটা চালু করা যায়নি? Android নতুন app-এর জন্য এটা আটকে রাখে। নিচের বাটন চাপুন → উপরের ⋮ → \"Allow restricted settings\" → তারপর আবার ফিরে এসে বাটন চাপুন।"
+                                !automationEnabled ->
+                                    "শুধু একবার: নিচের বাটন চাপুন → \"Saira Automation\"-এর সুইচ চালু করুন → Allow → ফিরে আসুন। ব্যস!"
+                                else -> "নিচের বাটন চাপুন, অটো-রিপ্লাই চালু হয়ে যাবে।"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.ink
+                        )
+                        Button(
+                            onClick = {
+                                if (!notifAutoReplyEnabled) onChangeNotifAutoReply(true)
+                                when {
+                                    automationEnabled -> Unit
+                                    needsRestrictedStep -> SairaAutoReplyEngine.openAppDetailsSettings(context)
+                                    else -> SairaAutomation.openSettings(context)
+                                }
+                                if (!automationEnabled) setupAttempts += 1
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("saira_notif_access_button")
+                        ) {
+                            Text(if (needsRestrictedStep) "App info খুলুন" else "এক চাপে চালু করুন")
+                        }
+                    }
                 }
             }
         }
@@ -1087,14 +1741,17 @@ private fun AutoReplyAndBackupTab(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("লাইভ লোকেশন শেয়ারিং", style = MaterialTheme.typography.titleSmall, color = colors.ink)
                         Text(
-                            "আপনার অনুমতি এবং নির্ধারিত ব্যক্তির ক্ষেত্রেই কেবল লোকেশন বা কাস্টম বার্তা পাঠানো হবে।",
+                            "চালু করলে কেউ WhatsApp/Messenger/Chatbox-এ লোকেশন চাইলে (যেমন \"কোথায় আছো\", \"location দাও\") সায়রা আপনার লাইভ লোকেশনের Google Maps লিংক পাঠাবে। কোনো ব্যক্তির জন্য বন্ধ রাখতে নিচের তালিকায় তার \"Location\" বন্ধ করুন।",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted
                         )
                     }
                     Switch(
                         checked = liveLocationEnabled,
-                        onCheckedChange = onChangeLiveLocation,
+                        onCheckedChange = { enabled ->
+                            onChangeLiveLocation(enabled)
+                            if (enabled && !locationPermGranted) requestLocationPermission()
+                        },
                         modifier = Modifier.testTag("saira_live_location_switch")
                     )
                 }
@@ -1123,7 +1780,7 @@ private fun AutoReplyAndBackupTab(
                     }
                     if (!locationPermGranted) {
                         OutlinedButton(
-                            onClick = { locationPermLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION) },
+                            onClick = { requestLocationPermission() },
                             modifier = Modifier.testTag("saira_location_permission_button")
                         ) {
                             Text("লোকেশন অনুমতি দিন")
@@ -1143,11 +1800,11 @@ private fun AutoReplyAndBackupTab(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("নির্ধারিত ব্যক্তি ও মেসেজ সেট করুন", style = MaterialTheme.typography.titleSmall, color = colors.ink)
+                Text("নির্দিষ্ট ব্যক্তির জন্য আলাদা মেসেজ (ঐচ্ছিক)", style = MaterialTheme.typography.titleSmall, color = colors.ink)
                 OutlinedTextField(
                     value = contactDraft,
                     onValueChange = { contactDraft = it.take(80) },
-                    label = { Text("ব্যক্তির নাম (যেমন: সজীব বা Rahima)") },
+                    label = { Text("নাম — WhatsApp/Messenger-এ যেভাবে সেভ আছে (সবার জন্য: সবাই)") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1226,7 +1883,7 @@ private fun AutoReplyAndBackupTab(
                         onSaveRules(next)
                         contactDraft = ""
                         guidanceDraft = ""
-                        allowLocationDraft = false
+                        allowLocationDraft = true
                         useAiReplyDraft = true
                     },
                     modifier = Modifier
@@ -1320,165 +1977,6 @@ private fun AutoReplyAndBackupTab(
                                 },
                                 label = { Text(if (rule.useAiReply) "Free AI: চালু" else "Fixed Text") }
                             )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Live Auto-Reply Feature Verification & DM 10s Test Card
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = colors.surface),
-            border = BorderStroke(1.dp, colors.border),
-            modifier = Modifier.testTag("saira_test_autoreply_card")
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "অটো-রিপ্লাই টেস্ট করুন",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.ink
-                )
-                Text(
-                    text = "নিয়ম, সময় অনুযায়ী সম্ভাষণ, লোকেশন অনুমতি ও AI উত্তর ঠিকমতো কাজ করছে কিনা এখানেই যাচাই করুন।",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.inkMuted
-                )
-
-                val quickContacts = remember(rules, dmThreads) {
-                    buildList {
-                        rules.map { it.contactName.trim() }.filter { it.isNotEmpty() }.forEach { add(it) }
-                        dmThreads.filter { it.id != "saira" && !it.isGroup }.take(3).forEach { add(it.name) }
-                    }.distinct().take(5)
-                }
-                if (quickContacts.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        quickContacts.forEach { name ->
-                            FilterChip(
-                                selected = testSenderDraft.equals(name, ignoreCase = true),
-                                onClick = { testSenderDraft = name },
-                                label = { Text(name) }
-                            )
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = testSenderDraft,
-                    onValueChange = { testSenderDraft = it.take(80) },
-                    label = { Text("প্রেরকের নাম (Sender)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("saira_test_sender_input")
-                )
-                OutlinedTextField(
-                    value = testMessageDraft,
-                    onValueChange = { testMessageDraft = it.take(300) },
-                    label = { Text("টেস্ট মেসেজ (যেমন: কেমন আছো? বা কোথায় আছো?)") },
-                    minLines = 2,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("saira_test_message_input")
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        enabled = !testRunning && testMessageDraft.isNotBlank(),
-                        onClick = {
-                            val sender = testSenderDraft.trim().ifEmpty { "Sazzad Jony" }
-                            val msg = testMessageDraft.trim()
-                            simulatedDmBanner = null
-                            if (onTestAutoReply != null) {
-                                testRunning = true
-                                scope.launch {
-                                    testResult = onTestAutoReply.invoke(sender, SairaPlatform.ANY, msg)
-                                    testRunning = false
-                                }
-                            } else {
-                                val matchedRule = SairaNotificationMatcher.findInAppRule(sender, SairaPlatform.ANY, rules)
-                                val reply = if (matchedRule != null) {
-                                    SairaNotificationMatcher.buildFirstBoxReply(sender, matchedRule, null)
-                                } else {
-                                    SairaTimeGreeting.buildOneMinuteAbsenceFallback(sender, "আপনি")
-                                }
-                                testResult = SairaAutoReplyTestResult(
-                                    replied = true,
-                                    senderName = sender,
-                                    platformLabel = "Chatbox",
-                                    replyText = reply,
-                                    matchedRuleContact = matchedRule?.contactName,
-                                    usedAi = false,
-                                    includedLocation = false,
-                                    statusNote = if (matchedRule != null) "নিয়ম মিলেছে (${matchedRule.contactName})" else "১০-সেকেন্ড অপেক্ষা উত্তর"
-                                )
-                            }
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("saira_test_run_button")
-                    ) {
-                        Text(if (testRunning) "টেস্ট চলছে…" else "তাৎক্ষণিক টেস্ট করুন")
-                    }
-
-                    val matchingDmThread = remember(testSenderDraft, dmThreads) {
-                        val target = testSenderDraft.trim().lowercase()
-                        dmThreads.firstOrNull { !it.isGroup && it.id != "saira" && it.name.lowercase() == target }
-                            ?: dmThreads.firstOrNull { !it.isGroup && it.id != "saira" }
-                    }
-                    if (onSimulateIncomingDm != null && matchingDmThread != null) {
-                        OutlinedButton(
-                            enabled = testMessageDraft.isNotBlank(),
-                            onClick = {
-                                onSimulateIncomingDm.invoke(matchingDmThread.id, testMessageDraft.trim())
-                                simulatedDmBanner = "${matchingDmThread.name}-এর DM-এ মেসেজ পাঠানো হয়েছে। ১০ সেকেন্ড উত্তর না দিলে সায়রা অটো-রিপ্লাই দেবে।"
-                            },
-                            modifier = Modifier.testTag("saira_test_dm_10s_button")
-                        ) {
-                            Text("DM ১০সে. টেস্ট")
-                        }
-                    }
-                }
-
-                simulatedDmBanner?.let { banner ->
-                    NoticeBanner(text = banner)
-                }
-
-                testResult?.let { res ->
-                    Surface(
-                        color = if (res.replied) ChatboxSoftLavender else Color(0xFFFFF1ED),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, colors.border),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("saira_test_result_banner")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = res.statusNote,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (res.replied) ChatboxPrimary else ChatboxErrorInk
-                            )
-                            if (res.replyText.isNotBlank()) {
-                                Text(
-                                    text = res.replyText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.ink
-                                )
-                            }
                         }
                     }
                 }
@@ -1814,3 +2312,88 @@ private fun DebugAppCheckTokenDialog(
         }
     }
 }
+
+
+
+@Composable
+private fun SairaPhoneButtons(
+    pending: ChatPhonePending,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    onPick: (ContactMatch) -> Unit
+) {
+    when (pending.stage) {
+        "confirm" -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = onConfirm, modifier = Modifier.testTag("saira_phone_confirm")) { Text("হ্যাঁ, করো") }
+            OutlinedButton(onClick = onCancel, modifier = Modifier.testTag("saira_phone_cancel")) { Text("বাতিল") }
+        }
+        "pick" -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            pending.choices.forEachIndexed { i, c ->
+                OutlinedButton(
+                    onClick = { onPick(c) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("saira_phone_choice_$i")
+                ) { Text("${i + 1}. ${c.name} · ${c.number}", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+            TextButton(onClick = onCancel) { Text("বাতিল") }
+        }
+        else -> Unit
+    }
+}
+
+@Composable
+private fun SairaPhoneHints(outcome: PhoneOutcome) {
+    val context = LocalContext.current
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (outcome.needsAutomation) {
+            OutlinedButton(
+                onClick = { SairaAutomation.openSettings(context) },
+                modifier = Modifier.testTag("saira_phone_enable_automation")
+            ) { Text("Saira Automation চালু করুন") }
+        }
+        if (outcome.needsNotificationAccess) {
+            OutlinedButton(onClick = { SairaAutomation.openSettings(context) }) {
+                Text("Saira Automation চালু করুন")
+            }
+        }
+    }
+}
+
+/** One row of the Saira section menu (Chat / Auto-Reply / Agent). */
+@Composable
+private fun SairaSectionItem(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit
+) {
+    val colors = LocalChatboxColors.current
+    DropdownMenuItem(
+        text = {
+            Column(modifier = Modifier.padding(vertical = 2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (selected) ChatboxPrimary else colors.ink
+                )
+                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = colors.inkSubtle)
+            }
+        },
+        leadingIcon = {
+            Icon(icon, contentDescription = null, tint = if (selected) ChatboxPrimary else colors.inkMuted)
+        },
+        trailingIcon = {
+            if (selected) Icon(Icons.Rounded.Check, contentDescription = "selected", tint = ChatboxPrimary)
+        },
+        onClick = onClick,
+        modifier = Modifier
+            .widthIn(min = 240.dp)
+            .background(if (selected) ChatboxPrimary.copy(alpha = 0.08f) else Color.Transparent)
+            .testTag(tag)
+    )
+}
+
+private const val SAIRA_MAX_IMAGES = 3

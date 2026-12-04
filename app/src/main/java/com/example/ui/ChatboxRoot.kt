@@ -1,5 +1,14 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.example.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import com.example.BuildConfig
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -33,6 +42,7 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,8 +53,9 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.example.ui.i18n.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -54,6 +65,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.flow.flatMapLatest
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -70,19 +82,30 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.ai.SairaPrompts
 import com.example.data.model.AppTab
 import com.example.data.model.CoreAppTab
+import com.example.data.model.OrderStatus
+import com.example.data.model.ShopRules
+import com.example.data.repository.ShopRepository
+import com.example.util.ChatboxNotifier
+import androidx.compose.ui.unit.sp
 import com.example.ui.components.AppUpdateDetailsDialog
+import com.example.ui.components.ChatboxLogoWithUpdateBadge
 import com.example.ui.components.CustomMenuContentScreen
 import com.example.ui.components.MessengerAvatar
 import com.example.ui.components.ProfileModalDialog
 import com.example.ui.components.customMenuIconVector
+import com.example.ui.screens.ActiveCallTarget
 import com.example.ui.screens.AdminScreen
+import com.example.ui.screens.CallsActiveCallDialog
+import com.example.ui.screens.CallsIncomingCallDialog
 import com.example.ui.screens.AuthLoginScreen
 import com.example.ui.screens.CallsScreen
 import com.example.ui.screens.ChatboxDmScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SairaAiScreen
+import com.example.ui.screens.ShopScreen
 import com.example.ui.theme.ChatboxPrimary
 import com.example.ui.theme.ChatboxSoftLavender
 import com.example.ui.theme.ChatboxTheme
@@ -108,13 +131,43 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
     val appearance by viewModel.appearance.collectAsState()
     val dynamicConfig by viewModel.dynamicConfig.collectAsState()
     val publicWelcome by viewModel.publicWelcome.collectAsState()
+    val openTimeCapsule by viewModel.openTimeCapsule.collectAsState()
     val appUpdate by viewModel.appUpdate.collectAsState()
+    val adminAppUpdate by viewModel.adminAppUpdate.collectAsState()
     val isAdmin by viewModel.isAdmin.collectAsState()
     val ownProfile by viewModel.ownProfile.collectAsState()
     val localUserProfile by viewModel.localUserProfile.collectAsState()
     val userAvatarPath by viewModel.userAvatarPath.collectAsState()
     val selectedTab by viewModel.selectedTab.collectAsState()
     val activeThreadId by viewModel.activeThreadId.collectAsState()
+    val activeCall by viewModel.activeCall.collectAsState()
+    val chatboxArchivedThreads by viewModel.chatboxArchivedThreads.collectAsState()
+    val chatboxDeletedAt by viewModel.chatboxDeletedAt.collectAsState()
+    val callEngine by viewModel.callEngine.collectAsState()
+    val callPermContext = LocalContext.current
+    var pendingCallAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val callPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        // Proceed either way: without mic/camera the call still rings, just no media.
+        pendingCallAction?.invoke()
+        pendingCallAction = null
+    }
+    fun withCallPermissions(isVideo: Boolean, action: () -> Unit) {
+        val needed = buildList {
+            add(Manifest.permission.RECORD_AUDIO)
+            if (isVideo) add(Manifest.permission.CAMERA)
+        }.filter {
+            ContextCompat.checkSelfPermission(callPermContext, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (needed.isEmpty()) {
+            action()
+        } else {
+            pendingCallAction = action
+            runCatching { callPermLauncher.launch(needed.toTypedArray()) }
+                .onFailure { pendingCallAction = null; action() }
+        }
+    }
     val showProfileDialog by viewModel.showProfileDialog.collectAsState()
     val showUpdateDialog by viewModel.showUpdateDialog.collectAsState()
     val chatboxThreads by viewModel.chatboxThreads.collectAsState()
@@ -126,6 +179,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
     val chatboxScheduledCalls by viewModel.chatboxScheduledCalls.collectAsState()
     val localSairaSessions by viewModel.localSairaSessions.collectAsState()
     val quickReaction by viewModel.quickReaction.collectAsState()
+    val sairaOffThreads by viewModel.sairaOffThreads.collectAsState()
     val oneMinAutoReplyEnabled by viewModel.oneMinAutoReplyEnabled.collectAsState()
     val notifAutoReplyEnabled by viewModel.notifAutoReplyEnabled.collectAsState()
     val liveLocationEnabled by viewModel.liveLocationEnabled.collectAsState()
@@ -140,96 +194,133 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
     val hasCompletedLogin by viewModel.hasCompletedLogin.collectAsState()
     val storedAccountIdentifier by viewModel.storedAccountIdentifier.collectAsState()
 
-    var splashDone by remember { mutableStateOf(false) }
-    var splashAppeared by remember { mutableStateOf(false) }
-    val splashAlpha by animateFloatAsState(
-        targetValue = if (splashAppeared) 1f else 0f,
-        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
-        label = "splashAlpha"
-    )
-    val splashScale by animateFloatAsState(
-        targetValue = if (splashAppeared) 1f else 0.88f,
-        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
-        label = "splashScale"
-    )
+    // Survives rotation / theme changes: the intro plays once per app start.
+    var splashDone by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        splashAppeared = true
-        delay(1200)
-        splashDone = true
+    // Whole-app language: translate fixed UI texts into the language the user picked.
+    val chosenLanguage by viewModel.chosenLanguage.collectAsState()
+    val i18nContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(chosenLanguage) { com.example.ui.i18n.UiTranslator.setLanguage(i18nContext, chosenLanguage) }
+    val uiDictionary by com.example.ui.i18n.UiTranslator.dictionary.collectAsState()
+    // Contacts' profile photos by name — for screens (calls) that only know the peer's name.
+    val avatarPhotos = remember(chatboxThreads) {
+        chatboxThreads.filter { !it.isGroup && it.photoUrl.isNotBlank() }.associate { it.name.trim() to it.photoUrl }
     }
-
-    ChatboxTheme(useLavenderTheme = appearance.theme == "lavender") {
-        val colors = LocalChatboxColors.current
-        if (!splashDone) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.White)
-                    .testTag("launch_splash_screen"),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .alpha(splashAlpha)
-                        .scale(splashScale)
-                        .padding(horizontal = 32.dp)
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.example.ui.components.LocalAvatarPhotos provides avatarPhotos,
+        com.example.ui.i18n.LocalUiDictionary provides uiDictionary,
+        androidx.compose.ui.platform.LocalLayoutDirection provides
+            if (com.example.ui.i18n.UiTranslator.isRtl(chosenLanguage)) androidx.compose.ui.unit.LayoutDirection.Rtl
+            else androidx.compose.ui.platform.LocalLayoutDirection.current
+    ) {
+        val i18nProgress by com.example.ui.i18n.UiTranslator.progress.collectAsState()
+        if (i18nProgress >= 0) {
+            androidx.compose.ui.window.Popup(alignment = Alignment.TopCenter) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFF2A2340),
+                    modifier = Modifier.padding(top = 48.dp)
                 ) {
-                    Surface(
-                        modifier = Modifier
-                            .size(112.dp)
-                            .border(2.dp, Color(0xFF10B981).copy(alpha = 0.40f), CircleShape),
-                        shape = CircleShape,
+                    androidx.compose.material3.Text(
+                        text = "🌐 ${com.example.data.model.WorldLanguages.displayLabel(chosenLanguage)} — $i18nProgress%",
                         color = Color.White,
-                        shadowElevation = 8.dp
-                    ) {
-                        Image(
-                            painter = painterResource(R.drawable.chatbox_logo_lavender),
-                            contentDescription = stringResource(R.string.app_name),
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    Spacer(Modifier.height(18.dp))
-                    Text(
-                        text = dynamicConfig.appTitle.ifBlank { stringResource(R.string.app_name) },
-                        style = MaterialTheme.typography.headlineLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.ink
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = stringResource(R.string.app_tagline),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.inkSubtle
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                     )
                 }
             }
-            return@ChatboxTheme
         }
-
-        if (!hasCompletedLogin && currentUser == null) {
-            AuthLoginScreen(
-                selectedLanguageCode = loginLanguage,
-                initialIdentifier = storedAccountIdentifier,
-                onLanguageSelected = viewModel::setLoginLanguage,
-                onBackSkipLogin = viewModel::enterAppWithoutLogin,
-                onLoginWithCredentials = viewModel::loginWithCredentials,
-                onCreateAccount = viewModel::createAccountWithCredentials,
-                onResetPassword = viewModel::resetAccountPassword,
-                onGoogleSignIn = viewModel::signInWithGoogleFromLogin
+        ChatboxTheme(useLavenderTheme = appearance.theme == "lavender") {
+        val colors = LocalChatboxColors.current
+        if (!splashDone) {
+            com.example.ui.components.ChatboxSplash(
+                title = dynamicConfig.appTitle.ifBlank { stringResource(R.string.app_name) },
+                tagline = com.example.ui.i18n.tr(stringResource(R.string.app_tagline)),
+                onFinished = { splashDone = true }
             )
             return@ChatboxTheme
         }
 
+        val authFlowActive by viewModel.authFlowActive.collectAsState()
+        // Only a real Firebase session (number + its own password, Google, or a session
+        // that already existed) opens the app. The local "skip" flag counts only in
+        // debug/test builds.
+        val mayEnterWithoutAccount = BuildConfig.DEBUG && hasCompletedLogin
+        if (authFlowActive || (currentUser == null && !mayEnterWithoutAccount)) {
+            LaunchedEffect(Unit) { com.example.util.prewarmAppCheck() }
+            AuthLoginScreen(
+                selectedLanguageCode = loginLanguage,
+                initialIdentifier = storedAccountIdentifier,
+                onLanguageSelected = viewModel::setLoginLanguage,
+                onBackSkipLogin = if (BuildConfig.DEBUG) viewModel::enterAppWithoutLogin else null,
+                onLoginWithCredentials = viewModel::loginWithCredentials,
+                onCreateAccount = viewModel::createAccountWithCredentials,
+                onResetPassword = viewModel::resetAccountPassword,
+                onSendResetCode = viewModel::sendResetCodeToGmail,
+                onResetWithCode = viewModel::resetPasswordWithGmailCode
+            )
+            return@ChatboxTheme
+        }
+
+        // After login: the Gmail popup blocks everything until a Gmail is linked.
+        val gmailRequired by viewModel.gmailRequired.collectAsState()
+        if (currentUser != null && gmailRequired) {
+            com.example.ui.screens.GmailRequiredDialog(
+                needsPassword = remember(currentUser) { viewModel.currentAccountNeedsPassword() },
+                onLinkGmail = viewModel::linkGmail,
+                onSaveTypedGmail = viewModel::saveTypedGmail,
+                knownGmails = viewModel.knownGmails.collectAsState().value,
+                useDeviceAccountChooser = true
+            )
+        }
+
         val uid = currentUser?.uid.orEmpty()
+        // Pull-to-refresh bumps this so the Shop lists re-open their listeners.
+        var shopRefreshTick by remember { mutableStateOf(0) }
+        // Latest Shop posts for the stories strip on the Chatbox page (signed-in users only).
+        val shopFeedContext = LocalContext.current
+        val shopFeedRepo = remember { com.example.data.repository.ShopRepository(shopFeedContext.applicationContext) }
+        val shopFeed by remember(uid) {
+            if (uid.isBlank()) kotlinx.coroutines.flow.flowOf(emptyList<com.example.data.model.ShopProduct>())
+            else androidx.compose.runtime.snapshotFlow { shopRefreshTick }.flatMapLatest { kotlinx.coroutines.flow.combine(
+                shopFeedRepo.observeProducts(com.example.data.model.ShopKind.NEW),
+                shopFeedRepo.observeProducts(com.example.data.model.ShopKind.USED)
+            ) { a, b ->
+                (a.getOrNull().orEmpty() + b.getOrNull().orEmpty())
+                    .filter { it.isAvailable }
+                    .sortedByDescending { it.createdAtMs }
+                    .take(20)
+            } }
+        }.collectAsState(initial = emptyList())
+        var shopDeepLink by remember { mutableStateOf<com.example.ui.screens.ShopDeepLink?>(null) }
+        fun openShop(link: com.example.ui.screens.ShopDeepLink) {
+            shopDeepLink = link
+            viewModel.selectTab(AppTab.Core(CoreAppTab.SHOP))
+        }
+        // Show the linked Gmail, never the private "<number>@phone.chatbox.app" login address.
+        val knownGmailsForHeader by viewModel.knownGmails.collectAsState()
+        val visibleEmail = remember(currentUser, gmailRequired, knownGmailsForHeader) {
+            currentUser?.let { u ->
+                u.providerData.firstOrNull { it.providerId == "google.com" }?.email
+                    ?: u.email?.takeUnless { it.endsWith("@phone.chatbox.app") }
+                    ?: knownGmailsForHeader.firstOrNull()
+            }
+        }
         val effectiveDisplayName = ownProfile?.displayName
             ?: currentUser?.displayName
             ?: localUserProfile.displayName
+        val sairaIsOwner = remember(uid, currentUser?.phoneNumber, localUserProfile.phoneNumber) {
+            SairaPrompts.isOwnerAccount(uid, currentUser?.phoneNumber, localUserProfile.phoneNumber)
+        }
+        val sairaOwnerName = remember(ownProfile, localUserProfile, currentUser) {
+            (ownProfile?.displayName?.ifBlank { null }
+                ?: localUserProfile.displayName.takeIf { it.isNotBlank() && it != "Chatbox User" }
+                ?: currentUser?.displayName).orEmpty()
+        }
 
         val navItems = remember(isAdmin, dynamicConfig.customMenus) {
             buildList {
+                add(NavDestinationItem("shop", AppTab.Core(CoreAppTab.SHOP), "Shop", Icons.Rounded.Storefront))
                 add(NavDestinationItem("chatbox", AppTab.Core(CoreAppTab.CHATBOX), "Chatbox", Icons.Rounded.ChatBubbleOutline))
                 add(NavDestinationItem("saira", AppTab.Core(CoreAppTab.SAIRA), "Saira", Icons.Rounded.AutoAwesome))
                 add(NavDestinationItem("calls", AppTab.Core(CoreAppTab.CALLS), "Calls", Icons.Rounded.Phone))
@@ -247,6 +338,38 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                         )
                     )
                 }
+            }
+        }
+
+        // Shop: the admin gets a notification for every new order and a red count on the Shop tab;
+        // a 2nd-hand seller gets the same for orders on their own items.
+        val shopAlertRepo = remember { ShopRepository(callPermContext.applicationContext) }
+        var shopPendingCount by remember { mutableStateOf(0) }
+        LaunchedEffect(isAdmin, uid) {
+            if (uid.isBlank()) {
+                shopPendingCount = 0
+                return@LaunchedEffect
+            }
+            val seen = HashSet<String>()
+            var primed = false
+            val source = if (isAdmin) shopAlertRepo.observeOrders() else shopAlertRepo.observeOrders(sellerUid = uid)
+            source.collect { result ->
+                val orders = result.getOrNull()
+                    ?.let { all -> if (isAdmin) all else all.filter { it.kind == com.example.data.model.ShopKind.USED } }
+                    ?: return@collect
+                shopPendingCount = orders.count { it.status == OrderStatus.PENDING }
+                if (primed) {
+                    orders.filter { it.status == OrderStatus.PENDING && it.id !in seen }.forEach { o ->
+                        ChatboxNotifier.notifyMessage(
+                            callPermContext,
+                            "shop_order_${o.id}",
+                            "🛍️ নতুন অর্ডার · ${ShopRules.taka(o.total)}",
+                            "${o.customerName} (${o.customerPhone})\n${o.productTitle} ×${o.quantity} · ${o.paymentMethod.label}\n${o.deliveryArea.label}"
+                        )
+                    }
+                }
+                orders.forEach { seen += it.id }
+                primed = true
             }
         }
 
@@ -275,7 +398,14 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
             val useSideRail = maxWidth >= 720.dp
 
             val mainContent: @Composable (Modifier) -> Unit = { contentMod ->
-                Box(modifier = contentMod) {
+                // Every page: pull down to refresh (re-opens chats, photos, presence and the Shop lists).
+                com.example.ui.components.PullToRefreshPage(
+                    onRefresh = {
+                        shopRefreshTick++
+                        viewModel.refreshLiveData()
+                    },
+                    modifier = contentMod
+                ) {
                     when (resolvedTab) {
                         is AppTab.Core -> when (resolvedTab.tab) {
                             CoreAppTab.CHATBOX -> ChatboxDmScreen(
@@ -288,6 +418,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                 globalQuickReaction = quickReaction,
                                 backupPinHint = chatboxBackupPin,
                                 publicWelcomeBanner = publicWelcome,
+                                timeCapsuleText = openTimeCapsule,
                                 isOnline = isOnline,
                                 appUpdateActive = appUpdate.active,
                                 ownShortId = ownProfile?.shortId?.ifBlank { null } ?: localUserProfile.shortId,
@@ -311,10 +442,42 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                 onToggleBlock = viewModel::toggleThreadBlocked,
                                 onSubmitReport = viewModel::submitThreadReport,
                                 onLogCall = viewModel::logChatboxCall,
-                                onAppUpdateClick = { viewModel.openUpdateDialog(true) }
+                                onStartCallInThread = { tid, isVideo ->
+                                    val t = chatboxThreads.firstOrNull { it.id == tid }
+                                    if (t != null) {
+                                        val name = dmPeerNicknames[t.id]?.takeIf { it.isNotBlank() } ?: t.name
+                                        withCallPermissions(isVideo) { viewModel.startCall(t.id, name, isVideo) }
+                                    }
+                                },
+                                onStartCall = { isVideo ->
+                                    val t = chatboxThreads.firstOrNull { it.id == activeThreadId } ?: chatboxThreads.firstOrNull()
+                                    if (t != null) {
+                                        val name = dmPeerNicknames[t.id]?.takeIf { it.isNotBlank() } ?: t.name
+                                        withCallPermissions(isVideo) { viewModel.startCall(t.id, name, isVideo) }
+                                    }
+                                },
+                                onAppUpdateClick = { viewModel.openUpdateDialog(true) },
+                                onSearchPeer = viewModel::searchPeer,
+                                onOpenPeer = viewModel::openChatWithPeer,
+                                onRequestLogin = viewModel::requestLogin,
+                                sairaOffThreadIds = if (oneMinAutoReplyEnabled) sairaOffThreads else chatboxThreads.map { it.id }.toSet(),
+                                onSetThreadSaira = viewModel::setThreadSairaEnabled,
+                                onMarkThreadSeen = viewModel::markThreadSeen,
+                                archivedThreadIds = chatboxArchivedThreads,
+                                deletedChatAt = chatboxDeletedAt,
+                                onSetThreadArchived = viewModel::setThreadArchived,
+                                onDeleteChat = viewModel::deleteChat,
+                                shopFeed = shopFeed,
+                                onOpenShopProduct = { p -> openShop(com.example.ui.screens.ShopDeepLink.Product(p.id, p.kind)) },
+                                onSellInShop = { openShop(com.example.ui.screens.ShopDeepLink.SellUsed) },
+                                onOpenShop = { openShop(com.example.ui.screens.ShopDeepLink.Home) }
                             )
                             CoreAppTab.SAIRA -> SairaAiScreen(
                                 currentUserId = uid,
+                                isOwner = sairaIsOwner,
+                                isAdminAgent = sairaIsOwner || isAdmin,
+                                onApplyLiveConfig = viewModel::sairaApplyLiveConfig,
+                                ownerName = sairaOwnerName,
                                 isOnline = isOnline,
                                 appUpdateActive = appUpdate.active,
                                 onAppUpdateClick = { viewModel.openUpdateDialog(true) },
@@ -345,6 +508,18 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                     viewModel.simulateIncomingChatboxMessage(tid, body, triggerAutoReplyAfterWait = true)
                                 }
                             )
+                            CoreAppTab.SHOP -> ShopScreen(
+                                currentUserId = uid,
+                                displayName = effectiveDisplayName.orEmpty(),
+                                defaultPhone = (currentUser?.phoneNumber?.ifBlank { null } ?: localUserProfile.phoneNumber).orEmpty(),
+                                isAdmin = isAdmin,
+                                isOnline = isOnline,
+                                appUpdateActive = appUpdate.active,
+                                onAppUpdateClick = { viewModel.openUpdateDialog(true) },
+                                deepLink = shopDeepLink,
+                                onDeepLinkHandled = { shopDeepLink = null },
+                                refreshTick = shopRefreshTick
+                            )
                             CoreAppTab.CALLS -> CallsScreen(
                                 isOnline = isOnline,
                                 appUpdateActive = appUpdate.active,
@@ -360,6 +535,9 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                     viewModel.openOrCreateDirectThread(query, "")
                                 },
                                 onLogCall = viewModel::logChatboxCall,
+                                onStartCall = { tid, peer, video ->
+                                    withCallPermissions(video) { viewModel.startCall(tid, peer, video) }
+                                },
                                 onToggleFavorite = viewModel::toggleFavoriteThread,
                                 onScheduleCall = viewModel::scheduleCall,
                                 onRemoveScheduledCall = viewModel::removeScheduledCall,
@@ -369,7 +547,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                             )
                             CoreAppTab.PROFILE -> ProfileScreen(
                                 currentUserId = uid,
-                                userEmail = currentUser?.email,
+                                userEmail = visibleEmail,
                                 fallbackDisplayName = effectiveDisplayName,
                                 ownProfile = ownProfile,
                                 localProfile = localUserProfile,
@@ -404,7 +582,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                 isOnline = isOnline,
                                 appearance = appearance,
                                 welcomeBanner = publicWelcome,
-                                appUpdate = appUpdate,
+                                appUpdate = adminAppUpdate,
                                 dynamicConfig = dynamicConfig,
                                 authRepo = viewModel.authRepo,
                                 sparkAdminRepo = viewModel.sparkAdminRepo,
@@ -425,21 +603,11 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                     NavigationRail(
                         containerColor = colors.surface,
                         header = {
-                            if (appUpdate.active) {
-                                Surface(
-                                    onClick = { viewModel.openUpdateDialog(true) },
-                                    shape = CircleShape,
-                                    color = ChatboxUpdateGreen,
-                                    modifier = Modifier.padding(top = 8.dp)
-                                ) {
-                                    Text(
-                                        text = "UPD",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
+                            ChatboxLogoWithUpdateBadge(
+                                appUpdateActive = appUpdate.active,
+                                onUpdateClick = { viewModel.openUpdateDialog(true) },
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
                         }
                     ) {
                         Spacer(Modifier.height(8.dp))
@@ -458,6 +626,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                             selected = selected,
                                             displayName = effectiveDisplayName,
                                             avatarPath = userAvatarPath,
+                                            badge = if (item.id == "shop") shopPendingCount else 0,
                                             tint = if (selected) ChatboxPrimary else DmLavenderAccent.copy(alpha = 0.72f)
                                         )
                                     },
@@ -492,6 +661,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                             selected = selected,
                                             displayName = effectiveDisplayName,
                                             avatarPath = userAvatarPath,
+                                            badge = if (item.id == "shop") shopPendingCount else 0,
                                             tint = if (selected) ChatboxPrimary else DmLavenderAccent.copy(alpha = 0.72f)
                                         )
                                     },
@@ -544,6 +714,7 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                                                 selected = selected,
                                                 displayName = effectiveDisplayName,
                                                 avatarPath = userAvatarPath,
+                                                badge = if (item.id == "shop") shopPendingCount else 0,
                                                 tint = if (selected) ChatboxPrimary else DmLavenderAccent.copy(alpha = 0.72f)
                                             )
                                             Spacer(Modifier.height(2.dp))
@@ -566,23 +737,69 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
                         containerColor = colors.background,
                         topBar = navBar
                     ) { innerPadding ->
-                        mainContent(Modifier.fillMaxSize().padding(innerPadding))
+                        mainContent(Modifier.fillMaxSize().rootContentInsets(innerPadding))
                     }
                 } else {
                     Scaffold(
                         containerColor = colors.background,
                         bottomBar = navBar
                     ) { innerPadding ->
-                        mainContent(Modifier.fillMaxSize().padding(innerPadding))
+                        mainContent(Modifier.fillMaxSize().rootContentInsets(innerPadding))
                     }
                 }
+            }
+        }
+
+        // "Answer" on the incoming-call notification: answer once the app is open (mic/camera asked first).
+        val answerRequest by viewModel.answerRequest.collectAsState()
+        LaunchedEffect(answerRequest, activeCall?.callId, activeCall?.phase) {
+            val req = answerRequest ?: return@LaunchedEffect
+            val call = activeCall
+            if (call == null || call.callId != req || !call.isIncoming || call.phase != "ringing") {
+                if (call == null || call.callId != req) viewModel.consumeAnswerRequest()
+                return@LaunchedEffect
+            }
+            viewModel.consumeAnswerRequest()
+            withCallPermissions(call.isVideo) { viewModel.acceptCall() }
+        }
+
+        // Global call UI: rings on the callee, connected timer on both sides.
+        activeCall?.let { call ->
+            if (call.isIncoming && call.phase == "ringing") {
+                CallsIncomingCallDialog(
+                    peerName = call.peerName,
+                    isVideo = call.isVideo,
+                    onAccept = { withCallPermissions(call.isVideo) { viewModel.acceptCall() } },
+                    onDecline = viewModel::declineCall,
+                    photoUrl = chatboxThreads.firstOrNull { it.id == call.threadId }?.photoUrl?.ifBlank { null }
+                )
+            } else {
+                CallsActiveCallDialog(
+                    target = ActiveCallTarget(
+                        threadId = call.threadId,
+                        peerName = call.peerName,
+                        isVideo = call.isVideo,
+                        photoUrl = chatboxThreads.firstOrNull { it.id == call.threadId }?.photoUrl?.ifBlank { null }
+                    ),
+                    isConnected = call.phase == "connected",
+                    connectedAtMs = call.connectedAtMs,
+                    peerRinging = call.peerRinging,
+                    engine = callEngine?.takeIf { it.callId == call.callId },
+                    onMarkMissed = { viewModel.endCall(missed = true) },
+                    onEndCall = { durationLabel -> viewModel.endCall(missed = false, durationLabel = durationLabel) },
+                    onDismiss = { viewModel.endCall(missed = false, dismissed = true) },
+                    onOpenChat = {
+                        viewModel.selectThread(call.threadId)
+                        viewModel.selectTab(AppTab.Core(CoreAppTab.CHATBOX))
+                    }
+                )
             }
         }
 
         if (showProfileDialog) {
             ProfileModalDialog(
                 uid = uid,
-                email = currentUser?.email,
+                email = visibleEmail,
                 fallbackDisplayName = effectiveDisplayName,
                 localProfile = localUserProfile,
                 isOnline = isOnline,
@@ -593,12 +810,13 @@ fun ChatboxRoot(viewModel: ChatboxAppViewModel = viewModel()) {
             )
         }
 
-        if (showUpdateDialog && appUpdate.active) {
+        if (showUpdateDialog) {
             AppUpdateDetailsDialog(
                 appUpdate = appUpdate,
                 onDismiss = { viewModel.openUpdateDialog(false) }
             )
         }
+    }
     }
 }
 
@@ -614,7 +832,8 @@ private fun NavTabIcon(
     selected: Boolean,
     displayName: String,
     avatarPath: String?,
-    tint: Color
+    tint: Color,
+    badge: Int = 0
 ) {
     if (item.tab is AppTab.Core && item.tab.tab == CoreAppTab.PROFILE) {
         val colors = LocalChatboxColors.current
@@ -641,16 +860,68 @@ private fun NavTabIcon(
             } else {
                 MessengerAvatar(
                     label = displayName,
-                    size = 23.dp
+                    size = 23.dp,
+                    photoUrl = ""
                 )
             }
         }
-    } else {
-        Icon(
-            imageVector = item.icon,
+    } else if (item.tab is AppTab.Core && item.tab.tab == CoreAppTab.CHATBOX) {
+        val ringColor = if (selected) ChatboxPrimary else DmLavenderAccent.copy(alpha = 0.55f)
+        Surface(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(CircleShape)
+                .border(if (selected) 2.dp else 1.dp, ringColor, CircleShape)
+                .padding(1.dp)
+                .clip(CircleShape),
+            shape = CircleShape,
+            color = Color.White
+        ) {
+            Image(
+                painter = painterResource(R.drawable.saira_asset_5733705484_1),
+                contentDescription = item.label,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    } else if (item.tab is AppTab.Core && item.tab.tab == CoreAppTab.SAIRA) {
+        val ringColor = if (selected) ChatboxPrimary else DmLavenderAccent.copy(alpha = 0.55f)
+        Image(
+            painter = painterResource(R.drawable.saira_ai_icon),
             contentDescription = item.label,
-            tint = tint,
-            modifier = Modifier.size(22.dp)
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(26.dp)
+                .clip(CircleShape)
+                .border(if (selected) 2.dp else 1.dp, ringColor, CircleShape)
         )
+    } else {
+        Box {
+            Icon(
+                imageVector = item.icon,
+                contentDescription = item.label,
+                tint = tint,
+                modifier = Modifier.size(22.dp)
+            )
+            if (badge > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFFE53935),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(start = 14.dp).testTag("nav_badge_${item.id}")
+                ) {
+                    androidx.compose.material3.Text(
+                        text = if (badge > 99) "99+" else badge.toString(),
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
+            }
+        }
     }
 }
+
+/** Scaffold padding that also counts as consumed, so `imePadding()` below doesn't add the nav bar twice. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+private fun Modifier.rootContentInsets(padding: androidx.compose.foundation.layout.PaddingValues): Modifier =
+    this.padding(padding).consumeWindowInsets(padding)

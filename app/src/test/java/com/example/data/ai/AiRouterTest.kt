@@ -64,6 +64,33 @@ class AiRouterTest {
     )
 
     @Test
+    fun `self-managed primary is never parked after a quota error`() = runTest {
+        var failNext = true
+        val primary = FakeProvider("gemini-pool") {
+            if (failNext) {
+                failNext = false
+                throw AiQuotaExhaustedException("all keys busy this minute")
+            }
+            "pool answer"
+        }
+        val router = AiRouter(
+            primary = primary,
+            fallback = { null },
+            cooldowns = AiCooldownStore(InMemoryAiCooldownBackend()),
+            now = { nowMs },
+            cooldownMs = 60_000L,
+            neverThrow = true,
+            coolPrimary = false,
+            safetyNet = { "safety" }
+        )
+        assertEquals("safety", router.complete("system", emptyList(), "hi"))
+        // The very next message goes straight back to the pool (no 5-minute silence).
+        assertEquals("pool answer", router.complete("system", emptyList(), "hi again"))
+        assertEquals(2, primary.calls)
+        assertEquals(0L, router.cooldownRemainingMs("gemini-pool"))
+    }
+
+    @Test
     fun `primary is used when it is healthy`() = runTest {
         val primary = FakeProvider("gemini") { "hello from gemini" }
         val backup = FakeProvider("backup") { "hello from backup" }

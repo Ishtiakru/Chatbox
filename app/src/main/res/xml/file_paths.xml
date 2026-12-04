@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Downloaded update APKs live in the app cache; shared with the system installer only. -->
+    <cache-path
+        name="update_apks"
+        path="." />
+</paths>
