@@ -20,7 +20,6 @@ import android.view.Surface
 import android.view.View
 import android.widget.*
 import androidx.activity.ComponentActivity
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.io.ByteArrayOutputStream
@@ -142,15 +141,17 @@ class AllInOneAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitLis
         OutfitPreset("ব্লু ক্যাজুয়াল", Color.parseColor("#1E88E5"), Color.parseColor("#212121"), false)
     )
 
-    private val pickMusicLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        uri?.let {
-            val out = File(cacheDir, "bg_track_${System.currentTimeMillis()}.m4a")
-            contentResolver.openInputStream(it)?.use { ins ->
-                out.outputStream().use { outs -> ins.copyTo(outs) }
+    private val REQUEST_PICK_MUSIC = 711
+
+    // ক্লাসিক startActivityForResult প্যাটার্ন (Fragment 1.3.0+ এর জন্য registerForActivityResult এর পরিবর্তে)
+    fun pickMusicFile() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "audio/*"
             }
-            bgMusicFile = out
-            updateStatusBar("ব্যাকগ্রাউন্ড মিউজিক যুক্ত হয়েছে")
-        }
+            startActivityForResult(intent, REQUEST_PICK_MUSIC)
+        } catch (_: Exception) {}
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -258,7 +259,7 @@ class AllInOneAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitLis
             setTextColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 .apply { setMargins(6, 0, 6, 0) }
-            setOnClickListener { pickMusicLauncher.launch("audio/*") }
+            setOnClickListener { pickMusicFile() }
         }
         val btnSoftBeat = Button(this).apply {
             text = "🎼 হালকা বিট"
@@ -636,6 +637,19 @@ class AllInOneAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitLis
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_PICK_MUSIC && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val out = File(cacheDir, "bg_track_${System.currentTimeMillis()}.m4a")
+            contentResolver.openInputStream(uri)?.use { ins ->
+                out.outputStream().use { outs -> ins.copyTo(outs) }
+            }
+            bgMusicFile = out
+            updateStatusBar("ব্যাকগ্রাউন্ড মিউজিক যুক্ত হয়েছে")
+        }
     }
 }
 
