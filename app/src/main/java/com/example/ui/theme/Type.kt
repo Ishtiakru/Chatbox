@@ -22,6 +22,11 @@ val DmSansFontFamily = FontFamily(
     Font(R.font.dm_sans, FontWeight.Bold)
 )
 
+/** Fredoka Bold (SIL OFL 1.1) — rounded, easy-to-read wordmark for the "Chatbox" title on the login page. */
+val FredokaFontFamily = FontFamily(
+    Font(R.font.fredoka_bold, FontWeight.Bold)
+)
+
 val ChatboxTypography = Typography(
     headlineMedium = TextStyle(
         fontFamily = ManropeFontFamily,

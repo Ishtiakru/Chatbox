@@ -1,3 +1,4 @@
+import java.time.Duration
 import java.util.Properties
 
 plugins {
@@ -15,9 +16,13 @@ android {
         applicationId = "com.aistudio.chatbox.kxmpzq"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        // CI passes an always-increasing code (workflow run number) so every
+        // release is a real upgrade for Android's package installer.
+        versionCode = (project.findProperty("chatbox.versionCode") as String?)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("chatbox.versionName") as String?)?.takeIf { it.isNotBlank() } ?: "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Commit this APK was built from (CI sets GITHUB_SHA) — shown in the admin's coding QR.
+        buildConfigField("String", "GIT_SHA", "\"${(System.getenv("GITHUB_SHA") ?: "").take(40)}\"")
     }
 
     signingConfigs {
@@ -54,11 +59,25 @@ android {
                 signingConfig = releaseKs
             }
             isMinifyEnabled = false
+            // Real phones only (64- and 32-bit ARM). x86/x86_64 copies of the WebRTC
+            // native library are for emulators and roughly doubled the download.
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
+    }
+
+    // Full edition (WhatsApp/Messenger auto-reply): ./gradlew assembleRelease -Pchatbox.autoReply=true
+    if (project.findProperty("chatbox.autoReply")?.toString() == "true") {
+        sourceSets.getByName("release").manifest.srcFile("src/autoreply/AndroidManifest.xml")
+    }
+
+    // Store native libraries compressed inside the APK: much smaller download for
+    // in-app updates (Android extracts them once at install time).
+    packaging {
+        jniLibs { useLegacyPackaging = true }
     }
 
     compileOptions {
@@ -80,6 +99,10 @@ android {
                         it.systemProperty(prop, value)
                     }
                 }
+                // Print each test as it starts so a hanging test can be identified in CI.
+                it.testLogging { events("started", "failed") }
+                // A single hung test must not block CI forever.
+                it.timeout.set(Duration.ofMinutes(7))
             }
         }
     }
@@ -116,6 +139,10 @@ dependencies {
     implementation(libs.androidx.credentials.play.services)
     implementation(libs.googleid)
     implementation(libs.coil.compose)
+    implementation(libs.webrtc.android)
+    implementation(libs.okhttp)
+    // QR codes: admin "Chatbox coding" QR + Saira reading QR codes in photos (pure Java).
+    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

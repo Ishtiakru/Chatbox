@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Log
 import androidx.core.graphics.scale
 import com.example.data.model.ChatboxConstants
 import com.example.data.model.Conversation
@@ -13,6 +14,8 @@ import com.example.data.model.UserProfile
 import com.example.util.OperationType
 import com.example.util.handleFirestoreError
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldPath
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
@@ -24,6 +27,10 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -36,6 +43,11 @@ import kotlin.random.Random
 
 class LiveChatRepository(private val context: Context) {
     private val db: FirebaseFirestore = FirebaseProviders.firestore(context)
+
+    /** Best-effort index writes (phone directory, shortId index) that must never delay login. */
+    private val backgroundScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val ensureMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var lastEnsured: Triple<String, UserProfile, Long>? = null
     private val storage = FirebaseProviders.storage()
 
     companion object {
@@ -103,7 +115,66 @@ class LiveChatRepository(private val context: Context) {
         return firstCandidate
     }
 
-    suspend fun ensureOwnProfile(uid: String, rawDisplayName: String?): Result<UserProfile> {
+    /**
+     * "Number + password" accounts must be findable by their number: make sure
+     * phoneDirectory has both forms (8801XXXXXXXXX and 01XXXXXXXXX) for this account.
+     */
+    private suspend fun ensureOwnPhoneDirectory(uid: String, displayName: String) {
+        val user = runCatching { FirebaseProviders.auth().currentUser }.getOrNull() ?: return
+        if (user.uid != uid) return
+        val digits = listOfNotNull(
+            user.email?.lowercase()?.takeIf { it.endsWith("@phone.chatbox.app") }?.substringBefore("@"),
+            user.phoneNumber?.filter { it.isDigit() }
+        ).filter { it.isNotEmpty() }
+        val name = displayName.trim().take(80).ifEmpty { "Chatbox User" }
+        // All lookup keys in parallel (was one server round-trip after another).
+        coroutineScope {
+            digits.flatMap { buildPhoneLookupCandidates(it) }.distinct().map { key ->
+                async {
+                    runCatching {
+                        val ref = db.collection("phoneDirectory").document(key)
+                        val snap = ref.get(Source.SERVER).await()
+                        if (!snap.exists()) {
+                            ref.set(mapOf("uid" to uid, "displayName" to name)).await()
+                        } else if (snap.getString("uid") == uid && snap.getString("displayName") != name) {
+                            ref.update("displayName", name).await()
+                        }
+                    }.onFailure { android.util.Log.w("LiveChatRepository", "phone directory entry not saved", it) }
+                }
+            }.forEach { it.await() }
+        }
+    }
+
+    /**
+     * Returns the signed-in user's profile as soon as it is known. Index upkeep
+     * (phone directory + shortId index) runs in the background so login is fast.
+     * Concurrent/duplicate calls right after login share one result.
+     */
+    suspend fun ensureOwnProfile(uid: String, rawDisplayName: String?): Result<UserProfile> =
+        ensureMutex.withLock {
+            val cached = lastEnsured
+            if (cached != null && cached.first == uid && System.currentTimeMillis() - cached.third < 5_000L) {
+                Result.success(cached.second)
+            } else {
+                ensureOwnProfileInner(uid, rawDisplayName).onSuccess { profile ->
+                    lastEnsured = Triple(uid, profile, System.currentTimeMillis())
+                    backgroundScope.launch {
+                        runCatching { ensureShortIdIndex(uid, profile) }
+                        runCatching { ensureOwnPhoneDirectory(uid, profile.displayName) }
+                    }
+                }
+            }
+        }
+
+    private suspend fun ensureShortIdIndex(uid: String, profile: UserProfile) {
+        if (!ChatboxConstants.VALID_SHORT_ID_REGEX.matches(profile.shortId)) return
+        val idxRef = db.collection("shortIds").document(profile.shortId)
+        if (!idxRef.get().await().exists()) {
+            idxRef.set(mapOf("uid" to uid, "displayName" to profile.displayName)).await()
+        }
+    }
+
+    private suspend fun ensureOwnProfileInner(uid: String, rawDisplayName: String?): Result<UserProfile> {
         if (!ChatboxConstants.VALID_ID_REGEX.matches(uid)) {
             return Result.failure(IllegalArgumentException("Invalid Chatbox user ID."))
         }
@@ -137,17 +208,12 @@ class LiveChatRepository(private val context: Context) {
                             "displayName" to existingName,
                             "shortId" to shortId,
                             "about" to about
-                        )
+                        ),
+                        SetOptions.merge()
                     ).await()
-                } else {
-                    runCatching {
-                        val idxRef = db.collection("shortIds").document(shortId)
-                        if (!idxRef.get().await().exists()) {
-                            idxRef.set(mapOf("uid" to uid, "displayName" to existingName)).await()
-                        }
-                    }
                 }
-                Result.success(UserProfile(uid, existingName, shortId, about))
+                // shortId index check now runs in the background (see ensureShortIdIndex).
+                Result.success(UserProfile(uid, existingName, shortId, about, snap.getString("photoUrl").orEmpty()))
             }
         } catch (e: CancellationException) {
             throw e
@@ -216,13 +282,15 @@ class LiveChatRepository(private val context: Context) {
                 allocateUniqueShortId(uid, cleanName)
             }
 
+            // merge → keeps the profile photo link.
             db.collection("profiles").document(uid).set(
                 mapOf(
                     "uid" to uid,
                     "displayName" to cleanName,
                     "shortId" to shortId,
                     "about" to cleanAbout
-                )
+                ),
+                SetOptions.merge()
             ).await()
 
             runCatching {
@@ -294,7 +362,10 @@ class LiveChatRepository(private val context: Context) {
                             uid = snap.getString("uid") ?: uid,
                             displayName = snap.getString("displayName") ?: "Chatbox User",
                             shortId = snap.getString("shortId").orEmpty(),
-                            about = snap.getString("about").orEmpty()
+                            about = snap.getString("about").orEmpty(),
+                            photoUrl = snap.getString("photoUrl").orEmpty(),
+                            online = snap.getBoolean("online") == true,
+                            lastActiveAtMs = snap.getTimestamp("lastActiveAt")?.toDate()?.time ?: 0L
                         )
                     )
                 } else {
@@ -325,7 +396,9 @@ class LiveChatRepository(private val context: Context) {
                         createdBy = doc.getString("createdBy").orEmpty(),
                         status = doc.getString("status") ?: "pending",
                         createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
-                        updatedAt = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        updatedAt = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
+                        seen = (doc.get("seen") as? Map<*, *>).orEmpty().entries
+                            .mapNotNull { (k, v) -> if (k is String && v is String) k to v else null }.toMap()
                     )
                 }.sortedByDescending { conv ->
                     conv.updatedAt?.toDate()?.time ?: conv.createdAt?.toDate()?.time ?: 0L
@@ -427,6 +500,145 @@ class LiveChatRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Resolves a 6-digit Chatbox ID or a phone number to the real account
+     * (uid + current display name + real short ID). Returns null when no
+     * account is linked to the identifier.
+     */
+    suspend fun lookupPeerByIdentifier(rawIdentifier: String): UserProfile? =
+        try {
+            findPeer(rawIdentifier).getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        }
+
+    /**
+     * Server lookup that distinguishes "no such account" (success(null)) from
+     * a failed request (failure) so the UI can say "not found" honestly.
+     */
+    suspend fun findPeer(rawIdentifier: String): Result<UserProfile?> {
+        val trimmed = rawIdentifier.trim()
+        val compact = trimmed.removePrefix("#").replace(Regex("\\s+"), "")
+        return try {
+            val peerUid: String
+            val fallbackName: String
+            if (ChatboxConstants.VALID_SHORT_ID_REGEX.matches(compact)) {
+                val snap = db.collection("shortIds").document(compact).get(Source.SERVER).await()
+                if (!snap.exists()) return Result.success(null)
+                peerUid = snap.getString("uid").orEmpty()
+                fallbackName = snap.getString("displayName").orEmpty()
+            } else if (Regex("^[\\d+\\-\\s()]{7,24}$").matches(trimmed)) {
+                var uid = ""
+                var name = ""
+                for (candidate in buildPhoneLookupCandidates(trimmed)) {
+                    val snap = db.collection("phoneDirectory").document(candidate).get(Source.SERVER).await()
+                    if (snap.exists()) {
+                        uid = snap.getString("uid").orEmpty()
+                        name = snap.getString("displayName").orEmpty()
+                        break
+                    }
+                }
+                if (uid.isEmpty()) return Result.success(null)
+                peerUid = uid
+                fallbackName = name
+            } else {
+                return Result.success(null)
+            }
+            if (!ChatboxConstants.VALID_ID_REGEX.matches(peerUid)) return Result.success(null)
+            val profile = db.collection("profiles").document(peerUid).get(Source.SERVER).await()
+            if (!profile.exists()) return Result.success(null)
+            Result.success(
+                UserProfile(
+                    uid = peerUid,
+                    displayName = profile.getString("displayName")?.takeIf { it.isNotBlank() }
+                        ?: fallbackName.ifBlank { "Chatbox User" },
+                    shortId = profile.getString("shortId").orEmpty(),
+                    about = profile.getString("about").orEmpty()
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /** One-shot read of profiles/{uid}; null when missing or unreadable. */
+    suspend fun fetchPeerProfile(peerUid: String): UserProfile? {
+        if (!ChatboxConstants.VALID_ID_REGEX.matches(peerUid)) return null
+        return try {
+            val snap = db.collection("profiles").document(peerUid).get(Source.SERVER).await()
+            if (!snap.exists()) return null
+            UserProfile(
+                uid = peerUid,
+                displayName = snap.getString("displayName")?.takeIf { it.isNotBlank() } ?: "Chatbox User",
+                shortId = snap.getString("shortId").orEmpty(),
+                about = snap.getString("about").orEmpty(),
+                photoUrl = snap.getString("photoUrl").orEmpty()
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Presence: [online] = Chatbox is on screen right now. lastActiveAt is the server time, so
+     * "Active 5m ago" is right even when the phone clock is wrong.
+     */
+    suspend fun setOwnPresence(uid: String, online: Boolean): Result<Unit> {
+        if (!ChatboxConstants.VALID_ID_REGEX.matches(uid)) return Result.failure(IllegalArgumentException("bad uid"))
+        return try {
+            db.collection("profiles").document(uid)
+                .update(mapOf("online" to online, "lastActiveAt" to FieldValue.serverTimestamp())).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("LiveChatRepository", "presence update failed: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    /** Publishes (or clears, with null) the profile photo link so other users can see it. */
+    suspend fun setOwnPhotoUrl(uid: String, url: String?): Result<Unit> {
+        if (!ChatboxConstants.VALID_ID_REGEX.matches(uid)) return Result.failure(IllegalArgumentException("bad uid"))
+        val clean = url?.trim()?.takeIf { it.startsWith("https://") && it.length <= 500 }
+        return try {
+            db.collection("profiles").document(uid)
+                .update("photoUrl", clean ?: FieldValue.delete()).await()
+            lastEnsured = null
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "profiles/$uid")
+            Result.failure(e)
+        }
+    }
+
+    /** Tells the other participant which message this user has seen (read receipt). */
+    suspend fun markSeen(conversationId: String, uid: String, messageId: String): Result<Unit> {
+        if (!ChatboxConstants.VALID_ID_REGEX.matches(conversationId) || !ChatboxConstants.VALID_ID_REGEX.matches(uid)) {
+            return Result.failure(IllegalArgumentException("bad id"))
+        }
+        return try {
+            db.collection("conversations").document(conversationId)
+                .update(FieldPath.of("seen", uid), messageId.take(150)).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("LiveChatRepository", "markSeen failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /** Pre-allocates a message document id so the sender can de-duplicate the echo. */
+    fun newMessageId(conversationId: String): String =
+        db.collection("conversations").document(conversationId).collection("messages").document().id
+
     suspend fun startOrOpenConversation(currentUid: String, rawIdentifier: String): Result<String> {
         val trimmed = rawIdentifier.trim()
         if (trimmed.isEmpty()) {
@@ -478,18 +690,27 @@ class LiveChatRepository(private val context: Context) {
 
             val conversationId = buildConversationId(currentUid, peerUid)
             val convRef = db.collection("conversations").document(conversationId)
-            val existing = convRef.get().await()
-            if (!existing.exists()) {
+            // Reading a chat that doesn't exist yet can be refused by the rules, so a failed
+            // read just means "create it". If creating fails because the other person already
+            // created it, a second read confirms we're a member.
+            val exists = runCatching { convRef.get(Source.SERVER).await().exists() }.getOrDefault(false)
+            if (!exists) {
                 val participants = listOf(currentUid, peerUid).sorted()
-                convRef.set(
-                    mapOf(
-                        "participants" to participants,
-                        "createdBy" to currentUid,
-                        "status" to "pending",
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val created = runCatching {
+                    convRef.set(
+                        mapOf(
+                            "participants" to participants,
+                            "createdBy" to currentUid,
+                            "status" to "pending",
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+                if (created.isFailure) {
+                    val nowExists = runCatching { convRef.get(Source.SERVER).await().exists() }.getOrDefault(false)
+                    if (!nowExists) throw created.exceptionOrNull()!!
+                }
             }
             Result.success(conversationId)
         } catch (e: CancellationException) {
@@ -524,16 +745,19 @@ class LiveChatRepository(private val context: Context) {
         rawBody: String,
         imageUrl: String? = null,
         audioUrl: String? = null,
-        audioDurationMs: Long? = null
+        audioDurationMs: Long? = null,
+        videoUrl: String? = null,
+        messageId: String? = null
     ): Result<Unit> {
         val body = rawBody.trim().take(ChatboxConstants.MAX_MESSAGE_BODY_LENGTH)
         val cleanImage = imageUrl?.trim()?.takeIf { it.isNotEmpty() }
         val cleanAudio = audioUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanVideo = videoUrl?.trim()?.takeIf { it.isNotEmpty() }
         val cleanDuration = if (cleanAudio != null && audioDurationMs != null) {
             audioDurationMs.coerceIn(0L, 300_000L)
         } else null
 
-        if (body.isEmpty() && cleanImage == null && cleanAudio == null) {
+        if (body.isEmpty() && cleanImage == null && cleanAudio == null && cleanVideo == null) {
             return Result.failure(IllegalArgumentException("Cannot send an empty message."))
         }
 
@@ -546,14 +770,18 @@ class LiveChatRepository(private val context: Context) {
                 put("audioUrl", cleanAudio)
                 if (cleanDuration != null) put("audioDurationMs", cleanDuration)
             }
+            if (cleanVideo != null) put("videoUrl", cleanVideo)
         }
 
         val path = "conversations/$conversationId/messages"
         return try {
-            db.collection("conversations").document(conversationId)
+            val messages = db.collection("conversations").document(conversationId)
                 .collection("messages")
-                .add(payload)
-                .await()
+            if (messageId.isNullOrBlank()) {
+                messages.add(payload).await()
+            } else {
+                messages.document(messageId).set(payload).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -660,7 +888,7 @@ class LiveChatRepository(private val context: Context) {
         }
     }
 
-    private fun compressUriToJpeg(uri: Uri): ByteArray? {
+    fun compressUriToJpeg(uri: Uri): ByteArray? {
         val cr = context.contentResolver
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
@@ -699,6 +927,7 @@ class LiveChatRepository(private val context: Context) {
             imageUrl = getString("imageUrl"),
             audioUrl = getString("audioUrl"),
             audioDurationMs = getLong("audioDurationMs"),
+            videoUrl = getString("videoUrl"),
             sentAt = getTimestamp("sentAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
             pendingWrites = metadata.hasPendingWrites()
         )

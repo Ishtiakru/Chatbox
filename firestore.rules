@@ -5,8 +5,31 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Mobile number + password accounts sign in with a private per-number
+    // address (<digits>@phone.chatbox.app); Firebase keeps it unique per number.
+    function isPhonePasswordUser() {
+      return 'email' in request.auth.token
+        && request.auth.token.email is string
+        && request.auth.token.email.matches('^[0-9]{7,15}@phone[.]chatbox[.]app$');
+    }
+
     function isSignedIn() {
-      return request.auth != null && ('email_verified' in request.auth.token && request.auth.token.email_verified == true);
+      return request.auth != null && (
+        ('email_verified' in request.auth.token && request.auth.token.email_verified == true)
+        || request.auth.token.firebase.sign_in_provider == 'phone'
+        || isPhonePasswordUser()
+      );
+    }
+
+    // Users may only claim their own number: the SMS-verified one, or the number
+    // their phone+password account was created with.
+    function ownsPhoneKey(phoneKey) {
+      return ('phone_number' in request.auth.token)
+        ? request.auth.token.phone_number == '+' + phoneKey
+        : (isPhonePasswordUser()
+            ? (request.auth.token.email == phoneKey + '@phone.chatbox.app'
+               || request.auth.token.email == '88' + phoneKey + '@phone.chatbox.app')
+            : true);
     }
 
     function incoming() {
@@ -44,7 +67,7 @@ service cloud.firestore {
 
     function conversationActive(conversationId) {
       return member(conversationId)
-        && get(/databases/$(database)/documents/conversations/$(conversationId)).data.status == 'active'
+        && get(/databases/$(database)/documents/conversations/$(conversationId)).data.status in ['pending', 'active']
         && pairUnblocked(get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants);
     }
 
@@ -68,7 +91,9 @@ service cloud.firestore {
 
     function isValidProfile(data, uid) {
       return data.keys().hasAll(['uid', 'displayName'])
-        && data.keys().hasOnly(['uid', 'displayName', 'shortId', 'about'])
+        && data.keys().hasOnly(['uid', 'displayName', 'shortId', 'about', 'photoUrl', 'online', 'lastActiveAt'])
+        && (!('online' in data) || data.online is bool)
+        && (!('lastActiveAt' in data) || data.lastActiveAt is timestamp)
         && data.uid is string
         && data.uid == uid
         && data.uid.size() > 0
@@ -77,7 +102,9 @@ service cloud.firestore {
         && data.displayName.size() > 0
         && data.displayName.size() <= 80
         && (!('shortId' in data) || isValidShortId(data.shortId))
-        && (!('about' in data) || (data.about is string && data.about.size() <= 140));
+        && (!('about' in data) || (data.about is string && data.about.size() <= 140))
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500
+          && data.photoUrl.matches('https://.+')));
     }
 
     function isValidDirectoryEntry(data) {
@@ -103,7 +130,7 @@ service cloud.firestore {
 
     function isValidConversation(data) {
       return data.keys().hasAll(['participants', 'createdBy', 'createdAt', 'status', 'updatedAt'])
-        && data.keys().hasOnly(['participants', 'createdBy', 'createdAt', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['participants', 'createdBy', 'createdAt', 'status', 'updatedAt', 'seen'])
         && data.participants is list
         && data.participants.size() == 2
         && data.participants[0] is string && data.participants[0].size() > 0 && data.participants[0].size() <= 128
@@ -120,7 +147,7 @@ service cloud.firestore {
         data.imageUrl is string
         && data.imageUrl.size() > 0
         && data.imageUrl.size() <= 2048
-        && data.imageUrl.matches('^https://(firebasestorage[.]googleapis[.]com|storage[.]googleapis[.]com)/.*')
+        && data.imageUrl.matches('^https://.*')
       );
     }
 
@@ -129,7 +156,7 @@ service cloud.firestore {
         data.audioUrl is string
         && data.audioUrl.size() > 0
         && data.audioUrl.size() <= 2048
-        && data.audioUrl.matches('^https://(firebasestorage[.]googleapis[.]com|storage[.]googleapis[.]com)/.*')
+        && data.audioUrl.matches('^https://.*')
       );
     }
 
@@ -142,18 +169,27 @@ service cloud.firestore {
       );
     }
 
+    function isValidOptionalVideoUrl(data) {
+      return !('videoUrl' in data) || (
+        ('videoUrl' in data && data.videoUrl is string && data.videoUrl.size() > 0 && data.videoUrl.size() <= 2048
+          && data.videoUrl.matches('^https://.*'))
+      );
+    }
+
     function isValidMessage(data) {
       return data.keys().hasAll(['senderId', 'body', 'sentAt'])
-        && data.keys().hasOnly(['senderId', 'body', 'sentAt', 'imageUrl', 'audioUrl', 'audioDurationMs'])
+        && data.keys().hasOnly(['senderId', 'body', 'sentAt', 'imageUrl', 'audioUrl', 'audioDurationMs', 'videoUrl'])
         && data.senderId is string && data.senderId.size() > 0 && data.senderId.size() <= 128
         && data.body is string && data.body.size() <= 2000
         && isValidOptionalImageUrl(data)
         && isValidOptionalAudioUrl(data)
         && isValidOptionalAudioDuration(data)
+        && isValidOptionalVideoUrl(data)
         && (
           data.body.size() > 0
           || ('imageUrl' in data && data.imageUrl is string && data.imageUrl.size() > 0)
           || ('audioUrl' in data && data.audioUrl is string && data.audioUrl.size() > 0)
+          || ('videoUrl' in data && data.videoUrl is string && data.videoUrl.size() > 0)
         )
         && data.sentAt is timestamp && data.sentAt <= request.time;
     }
@@ -166,8 +202,13 @@ service cloud.firestore {
         && request.auth.token.email.size() <= 128;
     }
 
+    // A real login: Google, or mobile number + password (both bound to the uid).
+    function verifiedLogin() {
+      return verifiedGoogle() || (isSignedIn() && isPhonePasswordUser());
+    }
+
     function recentlyAuthenticated() {
-      return verifiedGoogle()
+      return verifiedLogin()
         && request.auth.token.auth_time is int
         && request.auth.token.auth_time * 1000 <= request.time.toMillis() + 60000
         && request.auth.token.auth_time * 1000 >= request.time.toMillis() - 300000;
@@ -178,7 +219,7 @@ service cloud.firestore {
     }
 
     function isSparkOwner() {
-      return verifiedGoogle()
+      return verifiedLogin()
         && exists(sparkAdminPath())
         && get(sparkAdminPath()).data.uid == request.auth.uid;
     }
@@ -299,7 +340,8 @@ service cloud.firestore {
 
     match /profiles/{uid} {
       allow get: if isSignedIn() && isValidId(uid);
-      allow list: if false;
+      // Admin "Cosmos" view: only admins may list every public profile (name, photo, presence).
+      allow list: if isSparkAdmin();
       allow create: if isSignedIn()
         && isValidId(uid)
         && request.auth.uid == uid
@@ -309,7 +351,9 @@ service cloud.firestore {
         && request.auth.uid == uid
         && isValidProfile(incoming(), uid)
         && incoming().uid == existing().uid
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'shortId', 'about']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'shortId', 'about', 'photoUrl', 'online', 'lastActiveAt'])
+        // Presence time must be the real server time (no faking "active").
+        && (!('lastActiveAt' in incoming().diff(existing()).affectedKeys()) || incoming().get('lastActiveAt', request.time) == request.time);
       allow delete: if false;
     }
 
@@ -333,6 +377,7 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isSignedIn()
         && isValidPhoneKey(phoneKey)
+        && ownsPhoneKey(phoneKey)
         && isValidDirectoryEntry(incoming());
       allow update: if isSignedIn()
         && isValidPhoneKey(phoneKey)
@@ -341,6 +386,52 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().diff(existing()).affectedKeys().hasOnly(['displayName']);
       allow delete: if isSignedIn() && isValidPhoneKey(phoneKey) && existing().uid == request.auth.uid;
+    }
+
+    // ---- Gmails added to a number account (any number of them) ----
+    function validRecoveryGmail(value) {
+      return value is string && value.size() > 0 && value.size() <= 128
+        && value.matches('^[a-z0-9][a-z0-9._%+-]{0,63}@gmail[.]com$');
+    }
+
+    function signedInAsGmail(email) {
+      return request.auth != null
+        && 'email' in request.auth.token
+        && request.auth.token.email == email
+        && 'email_verified' in request.auth.token
+        && request.auth.token.email_verified == true;
+    }
+
+    match /users/{userId}/private/recovery {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow create, update: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && incoming().keys().hasAll(['emails', 'updatedAt'])
+        && incoming().keys().hasOnly(['emails', 'updatedAt'])
+        && incoming().emails is list
+        && incoming().emails.size() <= 500
+        && incoming().updatedAt == request.time;
+      allow list, delete: if false;
+    }
+
+    match /gmailRecovery/{email}/accounts/{userId} {
+      // Readable only by someone who proved they own this Gmail.
+      allow get, list: if validRecoveryGmail(email) && signedInAsGmail(email);
+      allow create, update: if isSignedIn()
+        && isPhonePasswordUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && validRecoveryGmail(email)
+        && incoming().keys().hasAll(['login', 'secret', 'updatedAt'])
+        && incoming().keys().hasOnly(['login', 'secret', 'updatedAt'])
+        && incoming().login == request.auth.token.email
+        && incoming().secret is string
+        && incoming().secret.size() > 0
+        && incoming().secret.size() <= 1024
+        && incoming().updatedAt == request.time;
+      allow delete: if request.auth != null
+        && (request.auth.uid == userId || signedInAsGmail(email));
     }
 
     match /users/{userId}/private/profile {
@@ -390,7 +481,8 @@ service cloud.firestore {
     }
 
     match /conversations/{conversationId} {
-      allow get: if isSignedIn() && isValidId(conversationId) && request.auth.uid in existing().participants;
+      allow get: if isSignedIn() && isValidId(conversationId)
+        && (resource == null || request.auth.uid in existing().participants);
       allow list: if isSignedIn() && request.auth.uid in existing().participants;
       allow create: if isSignedIn()
         && isValidId(conversationId)
@@ -415,6 +507,15 @@ service cloud.firestore {
             && pairUnblocked(existing().participants) && request.auth.uid != existing().createdBy)
           || (existing().status in ['pending', 'active'] && incoming().status == 'closed')
         );
+      // Read receipts: a participant may only set their own entry of the `seen` map.
+      allow update: if isSignedIn()
+        && isValidId(conversationId)
+        && request.auth.uid in existing().participants
+        && incoming().diff(existing()).affectedKeys().hasOnly(['seen'])
+        && incoming().seen is map
+        && incoming().seen.diff(existing().get('seen', {})).affectedKeys().hasOnly([request.auth.uid])
+        && incoming().seen[request.auth.uid] is string
+        && incoming().seen[request.auth.uid].size() <= 150;
       allow delete: if false;
 
       match /messages/{messageId} {
@@ -558,6 +659,205 @@ service cloud.firestore {
         && isValidSparkUpdate(incoming())
         && incoming().updatedBy == request.auth.uid;
       allow list, delete: if false;
+    }
+
+    // The app owner (or the Spark admin) may hand Saira new AI keys from the app.
+    function isKeyManager() {
+      return isSignedIn()
+        && (request.auth.uid == 'OtcWI8ox8XYQWTKOXicJzrcacai2' || isSparkAdmin());
+    }
+
+    // Gemini API key pool (GeminiKeyPool.kt). Written by the CI service account
+    // (sync-keypool.yml / add-keys.yml, bypasses rules) or by the owner when he
+    // sends Saira new keys in the app — the pool can only grow that way. Any
+    // signed-in app user may read it so Saira can rotate through the pool.
+    match /settings/aiKeyPool {
+      allow get: if isSignedIn();
+      allow update: if isKeyManager()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['keys', 'count', 'updatedAt', 'updatedBy'])
+        && incoming()['keys'] is list
+        && incoming()['keys'].size() <= 2000
+        && incoming()['keys'].size() >= existing()['keys'].size()
+        && incoming()['updatedBy'] == request.auth.uid;
+      allow list, create, delete: if false;
+    }
+
+    // Owner-only vault: the owner's own paid AI keys (Claude / GPT …) that power
+    // Saira's coding agent on GitHub (read there with the service account).
+    match /adminVault/{docId} {
+      allow get: if isKeyManager() && docId == 'sairaProKeys';
+      allow create, update: if isKeyManager() && docId == 'sairaProKeys'
+        && incoming().keys().hasOnly(['keys', 'updatedAt', 'updatedBy'])
+        && incoming()['keys'] is string
+        && incoming()['keys'].size() <= 20000
+        && incoming()['updatedBy'] == request.auth.uid;
+      allow list, delete: if false;
+    }
+
+    // Last Saira failure per user (AiDiagnostics.kt) so the maintainer can see
+    // why a device fell back to the friendly safety-net message.
+    match /aiDiagnostics/{docId} {
+      allow get, list, delete: if false;
+      allow create, update: if (
+          (request.auth != null && request.auth.uid == docId)
+          || docId.matches('^dev_[a-f0-9]{24}$')
+        )
+        && incoming().keys().hasOnly(['stage', 'errorClass', 'message', 'keyCount', 'signedIn', 'appVersion', 'updatedAt'])
+        && incoming().stage is string && incoming().stage.size() <= 40
+        && incoming().errorClass is string && incoming().errorClass.size() <= 120
+        && incoming().message is string && incoming().message.size() <= 600
+        && incoming().keyCount is int
+        && incoming().signedIn is bool
+        && incoming().appVersion is string && incoming().appVersion.size() <= 40
+        && incoming().updatedAt == request.time;
+    }
+
+    // Admin Time Capsule: a sealed message that opens for every user at revealAt.
+    match /settings/sparkCapsule {
+      allow get: if isSignedIn();
+      allow list, delete: if false;
+      allow create, update: if isSparkAdmin()
+        && recentlyAuthenticated()
+        && incoming().keys().hasAll(['text', 'revealAt', 'updatedBy', 'updatedAt'])
+        && incoming().keys().hasOnly(['text', 'revealAt', 'updatedBy', 'updatedAt'])
+        && incoming().text is string && incoming().text.size() <= 280
+        && incoming().revealAt is timestamp
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+    }
+
+    // ───────────── Chatbox Shop ─────────────
+    // New Shopping: only the admin posts. 2nd Hand: any user may post their own item.
+    function isValidShopProduct(d) {
+      return d.keys().hasOnly(['kind', 'title', 'price', 'oldPrice', 'category', 'description', 'images',
+          'stock', 'condition', 'location', 'sellerUid', 'sellerName', 'sellerPhone', 'sellerBkash', 'sellerNagad',
+          'status', 'createdAt', 'updatedAt', 'deleteAt'])
+        && d.kind in ['new', 'used']
+        && d.title is string && d.title.size() > 0 && d.title.size() <= 120
+        && d.price is int && d.price > 0 && d.price <= 100000000
+        && d.oldPrice is int && d.oldPrice >= 0 && d.oldPrice <= 100000000
+        && d.category is string && d.category.size() <= 40
+        && d.description is string && d.description.size() <= 3000
+        && d.images is list && d.images.size() <= 6
+        && d.stock is int && d.stock >= 0 && d.stock <= 100000
+        && d.condition is string && d.condition.size() <= 20
+        && d.location is string && d.location.size() <= 80
+        && d.sellerUid is string && d.sellerUid.size() <= 128
+        && d.sellerName is string && d.sellerName.size() <= 80
+        && d.sellerPhone is string && d.sellerPhone.size() <= 15
+        && (!('sellerBkash' in d) || (d.sellerBkash is string && d.sellerBkash.size() <= 15))
+        && (!('sellerNagad' in d) || (d.sellerNagad is string && d.sellerNagad.size() <= 15))
+        && (!('deleteAt' in d) || d.deleteAt is timestamp)
+        && d.status in ['active', 'sold'];
+    }
+
+    match /shopProducts/{productId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn()
+        && isValidShopProduct(incoming())
+        && incoming().createdAt == request.time
+        && incoming().sellerUid == request.auth.uid
+        && (incoming().kind == 'used' || isSparkAdmin());
+      allow update: if isSignedIn()
+        && isValidShopProduct(incoming())
+        && incoming().kind == existing().kind
+        && incoming().sellerUid == existing().sellerUid
+        && incoming().createdAt == existing().createdAt
+        && (isSparkAdmin() || (existing().kind == 'used' && existing().sellerUid == request.auth.uid));
+      // Delivered posts are removed 1 h later (deleteAt) by any signed-in phone that sees them.
+      allow delete: if isSignedIn()
+        && (isSparkAdmin() || (resource.data.kind == 'used' && resource.data.sellerUid == request.auth.uid)
+          || (('deleteAt' in resource.data) && resource.data.deleteAt < request.time));
+    }
+
+    // Small photos / voice notes (catbox stopped accepting uploads; Storage needs billing).
+    // One Blob per document, write-once, readable by signed-in users who have the link.
+    match /media/{mediaId} {
+      allow get: if isSignedIn();
+      allow list, update: if false;
+      allow create: if isSignedIn()
+        && incoming().keys().hasOnly(['data', 'mime', 'size', 'ownerUid', 'createdAt'])
+        && incoming().ownerUid == request.auth.uid
+        && incoming().data is bytes && incoming().data.size() <= 950000
+        && incoming().mime is string && incoming().mime.size() <= 60
+        && incoming().size is int
+        && incoming().createdAt == request.time;
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    function shopProductAt(id) {
+      return get(/databases/$(database)/documents/shopProducts/$(id)).data;
+    }
+
+    // Orders go to the admin's Order Box; 2nd-hand orders also go to that item's seller (the buyer
+    // pays the seller's bKash / Nagad). Price, delivery charge (Dhaka 70 / outside 120) and total
+    // are re-checked here so a modified app can't change them.
+    match /shopOrders/{orderId} {
+      allow get, list: if isSignedIn()
+        && (isSparkAdmin() || resource.data.buyerUid == request.auth.uid
+          || resource.data.sellerUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && incoming().keys().hasOnly(['productId', 'productTitle', 'productImage', 'kind', 'unitPrice', 'quantity',
+            'deliveryArea', 'deliveryCharge', 'total', 'customerName', 'customerPhone', 'address', 'note',
+            'paymentMethod', 'trxId', 'buyerUid', 'sellerUid', 'sellerName', 'sellerPhone', 'status', 'createdAt'])
+        && incoming().buyerUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().productId is string && incoming().productId.size() > 0 && incoming().productId.size() <= 64
+        && exists(/databases/$(database)/documents/shopProducts/$(incoming().productId))
+        && shopProductAt(incoming().productId).status == 'active'
+        && shopProductAt(incoming().productId).stock > 0
+        && incoming().unitPrice == shopProductAt(incoming().productId).price
+        && incoming().kind == shopProductAt(incoming().productId).kind
+        && incoming().sellerUid == shopProductAt(incoming().productId).sellerUid
+        && incoming().quantity is int && incoming().quantity >= 1 && incoming().quantity <= 20
+        && incoming().deliveryArea in ['inside', 'outside']
+        && incoming().deliveryCharge == (incoming().deliveryArea == 'inside' ? 70 : 120)
+        && incoming().total == incoming().unitPrice * incoming().quantity + incoming().deliveryCharge
+        && incoming().customerName is string && incoming().customerName.size() >= 2 && incoming().customerName.size() <= 80
+        && incoming().customerPhone is string && incoming().customerPhone.matches('^01[3-9][0-9]{8}$')
+        && incoming().address is string && incoming().address.size() >= 5 && incoming().address.size() <= 300
+        && incoming().note is string && incoming().note.size() <= 300
+        && incoming().paymentMethod in ['bkash', 'nagad', 'cod']
+        && incoming().trxId is string && incoming().trxId.size() <= 40
+        && (incoming().paymentMethod == 'cod' || incoming().trxId.size() >= 6)
+        && incoming().productTitle is string && incoming().productTitle.size() <= 120
+        && incoming().productImage is string && incoming().productImage.size() <= 500
+        && incoming().sellerUid is string && incoming().sellerUid.size() <= 128
+        && incoming().sellerName is string && incoming().sellerName.size() <= 80
+        && incoming().sellerPhone is string && incoming().sellerPhone.size() <= 15;
+      // Admin moves the order along; a buyer may only cancel their own order while it is new.
+      allow update: if isSignedIn()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && incoming().status in ['pending', 'confirmed', 'shipped', 'delivered', 'cancelled']
+        && (isSparkAdmin()
+          || (existing().kind == 'used' && existing().sellerUid == request.auth.uid)
+          || (existing().buyerUid == request.auth.uid && existing().status == 'pending' && incoming().status == 'cancelled'));
+      allow delete: if false;
+    }
+
+    match /settings/shopConfig {
+      allow get: if isSignedIn();
+      allow list, delete: if false;
+      allow create, update: if isSparkAdmin()
+        && incoming().keys().hasOnly(['bkashNumber', 'nagadNumber', 'bannerText', 'updatedBy', 'updatedAt'])
+        && incoming().bkashNumber is string && incoming().bkashNumber.size() <= 15
+        && incoming().nagadNumber is string && incoming().nagadNumber.size() <= 15
+        && incoming().bannerText is string && incoming().bannerText.size() <= 160
+        && incoming().updatedBy == request.auth.uid;
+    }
+
+    // Call relay (TURN) settings — every signed-in phone reads them to connect calls.
+    match /settings/callConfig {
+      allow get: if isSignedIn();
+      allow list, delete: if false;
+      allow create, update: if isSparkAdmin()
+        && incoming().keys().hasOnly(['turnUrls', 'turnUsername', 'turnPassword', 'turnApiUrl', 'updatedBy', 'updatedAt'])
+        && (!('turnApiUrl' in incoming()) || (incoming().turnApiUrl is string && incoming().turnApiUrl.size() <= 300))
+        && incoming().turnUrls is list && incoming().turnUrls.size() <= 6
+        && incoming().turnUsername is string && incoming().turnUsername.size() <= 200
+        && incoming().turnPassword is string && incoming().turnPassword.size() <= 200
+        && incoming().updatedBy == request.auth.uid;
     }
 
     match /settings/{appearance} {

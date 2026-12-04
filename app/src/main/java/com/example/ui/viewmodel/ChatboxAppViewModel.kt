@@ -4,11 +4,13 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Log
 import androidx.core.graphics.scale
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ChatboxCatalog
 import com.example.data.ai.AiChatMessage
+import com.example.data.ai.AiSafeResponses
 import com.example.data.ai.AiFallbackProviderKind
 import com.example.data.ai.SairaAiClient
 import com.example.data.ai.SairaPrompts
@@ -25,6 +27,8 @@ import com.example.data.model.ChatboxThread
 import com.example.data.model.CoreAppTab
 import com.example.data.model.LocalSairaExchange
 import com.example.data.model.LocalSairaSessionData
+import com.example.data.model.LiveMessage
+import com.example.data.model.PeerSearchState
 import com.example.data.model.LocalUserProfile
 import com.example.data.model.ScheduledCallEntry
 import com.example.data.model.SparkAppearance
@@ -35,6 +39,7 @@ import com.example.data.repository.AppPreferencesRepository
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.LiveChatRepository
 import com.example.data.repository.SairaSessionRepository
+import com.example.util.ChatboxNotifier
 import com.example.data.repository.SparkAdminRepository
 import com.example.saira.SairaAutoReplyLog
 import com.example.saira.SairaDirectoryUser
@@ -49,6 +54,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -56,9 +63,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -67,7 +77,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
-import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -89,11 +98,26 @@ data class SairaAutoReplyTestResult(
     val statusNote: String
 )
 
+/** Live call session shown by the global call dialogs (signaling rides Firestore messages). */
+data class ActiveChatboxCall(
+    val callId: String,
+    val threadId: String,
+    val peerName: String,
+    val isVideo: Boolean,
+    val isIncoming: Boolean,
+    /** "ringing" until the callee accepts, then "connected". */
+    val phase: String,
+    val connectedAtMs: Long,
+    /** Caller side: the other phone confirmed it is really ringing ("Calling…" → "Ringing…"). */
+    val peerRinging: Boolean = false
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatboxAppViewModel(application: Application) : AndroidViewModel(application) {
     val prefs = AppPreferencesRepository(application)
     val authRepo = AuthRepository(application)
     val liveChatRepo = LiveChatRepository(application)
+    val callConfigRepo = com.example.data.repository.CallConfigRepository(application)
     val sairaSessionRepo = SairaSessionRepository(application)
     val sparkAdminRepo = SparkAdminRepository(application)
 
@@ -105,6 +129,9 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
 
     val loginLanguage: StateFlow<String> = prefs.loginLanguage
         .stateIn(viewModelScope, SharingStarted.Eagerly, "en-US")
+
+    val chosenLanguage: StateFlow<String?> = prefs.chosenLanguage
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val quickReaction: StateFlow<String> = prefs.quickReaction
         .stateIn(viewModelScope, SharingStarted.Eagerly, "👍")
@@ -123,6 +150,18 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
 
     val dmPeerNicknames: StateFlow<Map<String, String>> = prefs.dmPeerNicknames
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    val sairaOffThreads: StateFlow<Set<String>> = prefs.sairaOffThreads
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    /** DM settings switch: Saira answers for me in this chat (only while I'm away). */
+    fun setThreadSairaEnabled(threadId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setThreadSairaOff(threadId, !enabled)
+            if (enabled && !prefs.sairaChatboxOneMinEnabled.first()) prefs.setSairaChatboxOneMinEnabled(true)
+            if (!enabled) pendingIncomingAutoReplyJobs.remove(threadId)?.cancel()
+        }
+    }
 
     val dmMutedPeers: StateFlow<Set<String>> = prefs.dmMutedPeers
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
@@ -147,13 +186,33 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _pendingCreatedThreads = MutableStateFlow<List<ChatboxThread>>(emptyList())
     private val chatboxThreadsMutex = Mutex()
+    private val attachMutex = Mutex()
+
+    /** Live presence per peer uid: (Chatbox open now, server time of their last update). In memory only. */
+    private val _peerPresence = MutableStateFlow<Map<String, Pair<Boolean, Long>>>(emptyMap())
+
+    /** Re-evaluates presence staleness (a phone that died with Chatbox open stops being "Active"). */
+    private val presenceClock = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(30_000L)
+        }
+    }
 
     val chatboxThreads: StateFlow<List<ChatboxThread>> = combine(
         prefs.chatboxThreads,
-        _pendingCreatedThreads
-    ) { stored, pending ->
+        _pendingCreatedThreads,
+        _peerPresence,
+        presenceClock
+    ) { stored, pending, presence, now ->
         val storedIds = stored.map { it.id }.toSet()
-        pending.filterNot { it.id in storedIds } + stored
+        (pending.filterNot { it.id in storedIds } + stored).map { t ->
+            if (t.isGroup || t.peerUid.isBlank()) return@map t
+            // Real people: Active only while Chatbox is open on their phone (fresh heartbeat).
+            val p = presence[t.peerUid]
+            val active = p != null && p.first && p.second > 0L && now - p.second < PRESENCE_STALE_MS
+            t.copy(online = active, lastActiveAtMs = p?.second ?: t.lastActiveAtMs)
+        }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val chatboxMessages: StateFlow<Map<String, List<ChatboxMessage>>> = prefs.chatboxMessages
@@ -164,6 +223,14 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
 
     val chatboxBlockedThreads: StateFlow<Set<String>> = prefs.chatboxBlockedThreads
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    /** Long-press → Archive (WhatsApp-style "Archived" list). */
+    val chatboxArchivedThreads: StateFlow<Set<String>> = prefs.chatboxArchivedThreads
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    /** Long-press → Delete chat: thread id → delete time. */
+    val chatboxDeletedAt: StateFlow<Map<String, Long>> = prefs.chatboxDeletedAt
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     val chatboxCallLogs: StateFlow<List<ChatboxCallEntry>> = prefs.chatboxCallLogs
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -193,6 +260,15 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         .flatMapLatest { user -> if (user != null) sparkAdminRepo.observePublicWelcome() else flowOf("") }
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
 
+    /** Admin's Time Capsule text once it has opened (shown on everyone's home screen for 48 h). */
+    val openTimeCapsule: StateFlow<String> = currentUser
+        .flatMapLatest { user ->
+            if (user == null) flowOf("")
+            else combine(sparkAdminRepo.observeTimeCapsule(), presenceClock) { c, now -> if (c.isOpen(now)) c.text.trim() else "" }
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
     val appearance: StateFlow<SparkAppearance> = currentUser
         .flatMapLatest { user ->
             if (user != null) sparkAdminRepo.observeSparkAppearance() else flowOf(SparkAppearance())
@@ -205,10 +281,23 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, SparkDynamicConfig())
 
-    val appUpdate: StateFlow<SparkAppUpdate> = currentUser
+    /** Admin-written update notice in Firestore (optional extra note / manual push). */
+    val adminAppUpdate: StateFlow<SparkAppUpdate> = currentUser
         .flatMapLatest { user ->
             if (user != null) sparkAdminRepo.observeSparkAppUpdate() else flowOf(SparkAppUpdate())
         }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SparkAppUpdate())
+
+    /**
+     * What the green "App updates" button shows — for EVERY user, not just the admin.
+     * Every GitHub release counts automatically; the admin's Firestore notice only adds
+     * a note (or announces a build GitHub hasn't reported yet). Stale notices for a
+     * version the phone already has are ignored.
+     */
+    val appUpdate: StateFlow<SparkAppUpdate> = combine(
+        adminAppUpdate,
+        com.example.agent.AppSelfUpdater.latest
+    ) { admin, release -> mergeAppUpdate(admin, release) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, SparkAppUpdate())
 
     val userAvatarPath: StateFlow<String?> = currentUser
@@ -230,6 +319,39 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     private val _activeThreadId = MutableStateFlow<String?>(null)
     val activeThreadId: StateFlow<String?> = _activeThreadId.asStateFlow()
 
+    // Declared BEFORE init {}: stopLiveSync() runs from the init uid collector.
+    // ---------- Call signaling: rides the live-message pipeline (no new rules) ----------
+    private val _activeCall = MutableStateFlow<ActiveChatboxCall?>(null)
+    val activeCall: StateFlow<ActiveChatboxCall?> = _activeCall.asStateFlow()
+
+    /** "Answer" tapped on the incoming-call notification: the UI answers this call (asks mic/camera first). */
+    private val _answerRequest = MutableStateFlow<String?>(null)
+    val answerRequest: StateFlow<String?> = _answerRequest.asStateFlow()
+
+    fun requestAnswerFromNotification(callId: String) {
+        if (callId.isNotBlank()) _answerRequest.value = callId
+    }
+
+    fun consumeAnswerRequest() {
+        _answerRequest.value = null
+    }
+
+    /** "Decline" tapped on the incoming-call notification. */
+    fun declineCallFromNotification(callId: String) {
+        val call = _activeCall.value ?: return
+        if (callId.isNotBlank() && call.callId != callId) return
+        if (call.isIncoming && call.phase == "ringing") declineCall()
+    }
+
+    /** Real audio/video media for the active call (WebRTC); null when no call. */
+    private val _callEngine = MutableStateFlow<com.example.call.CallEngine?>(null)
+    val callEngine: StateFlow<com.example.call.CallEngine?> = _callEngine.asStateFlow()
+    private val callSdpChunks = java.util.concurrent.ConcurrentHashMap<String, Array<String?>>()
+    private val callSdpDone: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    @Volatile private var pendingOfferSdp: Pair<String, String>? = null
+    /** Finished calls: a re-delivered old "start" signal must never ring again. */
+    private val endedCallIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     private val _showProfileDialog = MutableStateFlow(false)
     val showProfileDialog: StateFlow<Boolean> = _showProfileDialog.asStateFlow()
 
@@ -242,22 +364,134 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     private val pendingIncomingAutoReplyJobs = ConcurrentHashMap<String, Job>()
     private val sairaAbsenceEngagedThreads = ConcurrentHashMap<String, Long>()
 
+    // Live (Firestore) DM sync state — declared before init{} (init reads it).
+    private var liveConversationsJob: Job? = null
+    /** Keeps [com.example.call.CallIceConfig.turn] in sync with the admin's TURN settings. */
+    private var callConfigJob: Job? = null
+    private val liveMessageJobs = ConcurrentHashMap<String, Job>()
+    private val liveAcceptedConversations: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** peerUid → live profile listener (keeps the peer's profile photo up to date). */
+    private val peerProfileJobs = ConcurrentHashMap<String, Job>()
+    /** conversationId → last message id we reported as seen (avoids repeat writes). */
+    private val seenReported = ConcurrentHashMap<String, String>()
+
+    init {
+        // Caller hears a ringback tone ("tring… tring…") while the other phone rings;
+        // it stops the moment they answer, decline, or the call ends.
+        viewModelScope.launch {
+            _activeCall
+                .map { it != null && !it.isIncoming && it.phase == "ringing" }
+                .distinctUntilChanged()
+                .collect { ringing ->
+                    if (ringing) com.example.call.RingbackTone.start() else com.example.call.RingbackTone.stop()
+                }
+        }
+        // Callee hears the ringtone (played by the app itself, not only the notification
+        // channel — many phones muted that) until they answer / decline / it's cancelled.
+        viewModelScope.launch {
+            _activeCall
+                .map { it != null && it.isIncoming && it.phase == "ringing" }
+                .distinctUntilChanged()
+                .collect { ringing ->
+                    if (ringing) runCatching { com.example.call.IncomingRinger.start(getApplication()) }
+                    else com.example.call.IncomingRinger.stop()
+                }
+        }
+        // Ringtone watchdog: some phones drop the MediaPlayer (focus steal, OEM audio
+        // nag) seconds after it starts. While a call is still ringing, restart it if it
+        // stopped on its own, so the callee's phone keeps ringing.
+        viewModelScope.launch {
+            while (true) {
+                delay(4_000L)
+                val call = _activeCall.value
+                if (call != null && call.isIncoming && call.phase == "ringing" &&
+                    !com.example.call.IncomingRinger.isRinging
+                ) {
+                    runCatching { com.example.call.IncomingRinger.start(getApplication()) }
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        com.example.call.RingbackTone.stop()
+        com.example.call.IncomingRinger.stop()
+        super.onCleared()
+    }
+
     internal var autoReplyWaitMs: Long = DEFAULT_AUTO_REPLY_WAIT_MS
     internal var continuationDebounceMs: Long = DEFAULT_CONTINUATION_WAIT_MS
     internal var aiCompleter: suspend (String, List<AiChatMessage>, String) -> String = { sys, hist, prompt ->
         SairaAiClient.complete(sys, hist, prompt)
     }
+    /** Vision: Saira looks at a picture. "" = could not analyse. */
+    internal var visionCompleter: suspend (String, List<AiChatMessage>, String, com.example.data.ai.AiImage) -> String =
+        { sys, hist, prompt, image -> SairaAiClient.completeWithImages(sys, hist, prompt, listOf(image)) }
     internal var clockHourProvider: () -> Int = { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
     internal var onlineOverride: Boolean? = null
 
     private fun effectiveIsOnline(): Boolean = onlineOverride ?: isOnline.value
 
+    /** Messages that came while the owner was on line; answered if they leave without replying. */
+    private val deferredWhileOnline = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+
+    /** Owner left Chatbox: answer every message they saw but didn't reply to. */
+    private fun replyToPendingAfterOwnerLeft() {
+        viewModelScope.launch {
+            val messages = prefs.chatboxMessages.first()
+            val threads = chatboxThreads.value
+            for ((threadId, pair) in deferredWhileOnline.entries.toList()) {
+                val latest = messages[threadId].orEmpty().lastOrNull()
+                if (latest == null || latest.id != pair.first || latest.from != "them") {
+                    deferredWhileOnline.remove(threadId)
+                    continue
+                }
+                val thread = threads.firstOrNull { it.id == threadId } ?: continue
+                scheduleIncomingAutoReply(thread, pair.first, pair.second)
+            }
+        }
+    }
+
+    /** Owner is using Chatbox right now (app on screen). Tests can override. */
+    internal var ownerOnlineOverride: Boolean? = null
+    private fun ownerOnline(): Boolean = ownerOnlineOverride ?: com.example.util.AppPresence.foreground
+
     init {
         syncSairaUserDirectory()
+        // Regular users learn about new releases straight from GitHub (no admin step).
+        viewModelScope.launch {
+            delay(3_000)
+            while (isActive) {
+                com.example.agent.AppSelfUpdater.refreshLatest()
+                delay(20 * 60_000L)
+            }
+        }
+        viewModelScope.launch {
+            com.example.util.AppPresence.foregroundFlow.collect { visible ->
+                if (!visible) replyToPendingAfterOwnerLeft()
+            }
+        }
+        // Own presence: "Active now" for others while Chatbox is on screen (heartbeat), offline when it isn't.
+        viewModelScope.launch {
+            combine(com.example.util.AppPresence.foregroundFlow, currentUser) { visible, user -> visible to user?.uid }
+                .distinctUntilChanged()
+                .collectLatest { (visible, uid) ->
+                    if (uid.isNullOrBlank()) return@collectLatest
+                    if (!visible) {
+                        liveChatRepo.setOwnPresence(uid, online = false)
+                        return@collectLatest
+                    }
+                    while (currentCoroutineContext().isActive) {
+                        liveChatRepo.setOwnPresence(uid, online = true)
+                        delay(PRESENCE_HEARTBEAT_MS)
+                    }
+                }
+        }
         viewModelScope.launch {
             currentUser.collect { user ->
                 if (user == null) {
                     lastLoadedUid = null
+                    stopLiveSync()
                     _isAdmin.value = false
                     _ownProfile.value = null
                     _showProfileDialog.value = false
@@ -269,6 +503,7 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                 } else if (lastLoadedUid != user.uid) {
                     lastLoadedUid = user.uid
                     refreshUserBootState(user)
+                    startLiveSync(user.uid)
                 }
             }
         }
@@ -313,9 +548,46 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                 status == AdminAuthStatus.UNCLAIMED_OWNER
             _isAdmin.value = adminAllowed
         }
+        if (phoneSignInInProgress) return // completePhoneSignIn() writes the profile itself
         viewModelScope.launch {
             liveChatRepo.ensureOwnProfile(user.uid, user.displayName)
-                .onSuccess { profile -> _ownProfile.value = profile }
+                .onSuccess { profile ->
+                    _ownProfile.value = profile
+                    // Photo only on this phone (never shared, or shared via catbox, which no longer
+                    // works) → publish it to the Firestore media store so everyone sees it.
+                    if (!com.example.util.FirestoreMedia.isMediaUrl(profile.photoUrl)) {
+                        val local = prefs.observeUserAvatarPath(user.uid).first()
+                        if (!local.isNullOrBlank() && File(local).exists()) {
+                            publishOwnAvatar(user.uid, local, tellUser = false)
+                        }
+                    }
+                }
+        }
+    }
+
+    /** Uploads the profile photo and puts its link on the public profile so everyone sees it. */
+    private suspend fun publishOwnAvatar(uid: String, path: String, tellUser: Boolean = true) {
+        val app = getApplication<Application>()
+        var lastError: Throwable? = null
+        repeat(3) { attempt ->
+            if (attempt > 0) delay(2_000L * attempt)
+            val bytes = withContext(Dispatchers.IO) { runCatching { File(path).readBytes() }.getOrNull() }
+                ?: return
+            val url = com.example.util.MediaHost.uploadImageBytes(app, bytes)
+                .onFailure { lastError = it; Log.w(LIVE_TAG, "avatar upload failed", it) }
+                .getOrNull()
+            if (url != null) {
+                val saved = liveChatRepo.setOwnPhotoUrl(uid, url)
+                    .onFailure { lastError = it; Log.w(LIVE_TAG, "avatar link save failed", it) }
+                if (saved.isSuccess) {
+                    _ownProfile.value = _ownProfile.value?.copy(photoUrl = url)
+                    if (tellUser) showUserNotice("প্রোফাইল ছবি সবার জন্য আপডেট হয়েছে ✅")
+                    return
+                }
+            }
+        }
+        if (tellUser) {
+            showUserNotice("প্রোফাইল ছবি অন্যদের কাছে পাঠানো যায়নি (${lastError?.message?.take(80) ?: "নেটওয়ার্ক"}). অ্যাপ আবার খুললে চেষ্টা করবে।")
         }
     }
 
@@ -333,6 +605,7 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
 
     fun openUpdateDialog(open: Boolean) {
         _showUpdateDialog.value = open
+        if (open) viewModelScope.launch { com.example.agent.AppSelfUpdater.refreshLatest(force = true) }
     }
 
     fun updateOwnProfile(profile: UserProfile) {
@@ -356,34 +629,71 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /** Debug/test builds only (the release login screen has no skip button). */
     fun enterAppWithoutLogin() {
         viewModelScope.launch {
             prefs.setHasCompletedLogin(true)
         }
     }
 
+    /**
+     * True while a create-account / forgot-password flow is running: the SMS code
+     * signs the user in before the password is set, and the app must not open
+     * until the password is saved.
+     */
+    private val _authFlowActive = MutableStateFlow(false)
+    val authFlowActive: StateFlow<Boolean> = _authFlowActive.asStateFlow()
+
+    /** Called when the SMS-code step is cancelled: never leave a password-less session. */
+    fun cancelAuthFlow() {
+        viewModelScope.launch {
+            val user = authRepo.currentUser()
+            if (_authFlowActive.value && user != null && !authRepo.hasPasswordOrGoogle(user)) {
+                authRepo.signOut()
+            }
+            _authFlowActive.value = false
+        }
+    }
+
+    private fun isPhoneIdentifier(id: String): Boolean =
+        !id.contains("@") && id.count { it.isDigit() } >= 6
+
+    /** Log in = mobile number (or email) + password, checked by Firebase. */
     suspend fun loginWithCredentials(identifier: String, password: String): Result<Unit> {
         val cleanId = identifier.trim()
         if (cleanId.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Enter your mobile number or email."))
+            return Result.failure(IllegalArgumentException("মোবাইল নম্বর লিখুন।"))
         }
-        if (password.length < 4) {
-            return Result.failure(IllegalArgumentException("Password must be at least 4 characters."))
+        if (password.isEmpty()) {
+            return Result.failure(IllegalArgumentException("পাসওয়ার্ড লিখুন।"))
         }
-        val normalizedId = cleanId.lowercase(Locale.ROOT)
-        val existingId = prefs.storedAccountIdentifier.first().lowercase(Locale.ROOT)
-        val existingHash = prefs.storedAccountPasswordHash.first()
-        val enteredHash = hashPassword(normalizedId, password)
-
-        if (existingId.isNotEmpty() && existingId == normalizedId && existingHash.isNotEmpty() && existingHash != enteredHash) {
-            return Result.failure(IllegalArgumentException("Incorrect password. Tap Forgot password? to reset."))
+        return when (val r = authRepo.signInWithPassword(cleanId, password)) {
+            is com.example.data.repository.AuthResult.Success -> {
+                _authFlowActive.value = false
+                lastLoginPassword = password
+                refreshKnownGmails()
+                // Every number + password login asks for a Gmail again (any one: old or new).
+                _gmailRequired.value = true
+                prefs.setHasCompletedLogin(true)
+                viewModelScope.launch { runCatching { gmailRecovery.refreshSecrets(password) } }
+                syncLocalProfileFromAccount(nameInput = r.user.displayName, identifier = r.user.phoneNumber ?: cleanId)
+                // Profile sync runs in the background: the app opens as soon as Firebase accepts the password.
+                viewModelScope.launch {
+                    liveChatRepo.ensureOwnProfile(r.user.uid, r.user.displayName)
+                        .onSuccess { profile -> _ownProfile.value = profile }
+                }
+                Result.success(Unit)
+            }
+            is com.example.data.repository.AuthResult.Failure -> Result.failure(IllegalArgumentException(r.message))
+            com.example.data.repository.AuthResult.Cancelled -> Result.failure(IllegalArgumentException("Login বাতিল হয়েছে।"))
         }
-
-        prefs.saveAccountCredentials(cleanId, enteredHash)
-        syncLocalProfileFromAccount(nameInput = null, identifier = cleanId)
-        return Result.success(Unit)
     }
 
+    /**
+     * Create account. Mobile number: the number must have just been verified by SMS
+     * code (the login screen does that first); then the password is attached to that
+     * account. Email: Firebase email/password account + verification email.
+     */
     suspend fun createAccountWithCredentials(
         fullName: String,
         identifier: String,
@@ -392,42 +702,193 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         val cleanName = fullName.trim().take(ChatboxConstants.MAX_DISPLAY_NAME_LENGTH)
         val cleanId = identifier.trim()
         if (cleanName.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Enter your full name."))
+            return Result.failure(IllegalArgumentException("আপনার নাম লিখুন।"))
         }
         if (cleanId.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Enter your mobile number or email."))
+            return Result.failure(IllegalArgumentException("মোবাইল নম্বর লিখুন।"))
         }
-        if (password.length < 4) {
-            return Result.failure(IllegalArgumentException("Choose a password of at least 4 characters."))
+        if (password.length < MIN_PASSWORD_LENGTH) {
+            return Result.failure(IllegalArgumentException("পাসওয়ার্ড কমপক্ষে $MIN_PASSWORD_LENGTH অক্ষরের দিন।"))
         }
-
-        val enteredHash = hashPassword(cleanId.lowercase(Locale.ROOT), password)
-        prefs.saveAccountCredentials(cleanId, enteredHash)
-        syncLocalProfileFromAccount(nameInput = cleanName, identifier = cleanId)
-        return Result.success(Unit)
+        if (isPhoneIdentifier(cleanId)) {
+            val e164 = com.example.data.repository.PhoneNumbers.toE164(cleanId)
+                ?: return Result.failure(IllegalArgumentException("সঠিক মোবাইল নম্বর লিখুন, যেমন: 01712345678"))
+            return when (val r = authRepo.createPhonePasswordAccount(cleanId, password)) {
+                is com.example.data.repository.AuthResult.Success -> {
+                    authRepo.updateDisplayName(cleanName)
+                    lastLoginPassword = password
+                    refreshKnownGmails()
+                    _gmailRequired.value = true
+                    prefs.setHasCompletedLogin(true)
+                    completePhoneSignIn(r.user, cleanName, phoneOverride = e164)
+                    _authFlowActive.value = false
+                    Result.success(Unit)
+                }
+                is com.example.data.repository.AuthResult.Failure -> Result.failure(IllegalArgumentException(r.message))
+                com.example.data.repository.AuthResult.Cancelled -> Result.failure(IllegalArgumentException("বাতিল হয়েছে।"))
+            }
+        }
+        return when (val r = authRepo.createEmailAccount(cleanId, password)) {
+            is com.example.data.repository.AuthResult.Success -> {
+                authRepo.updateDisplayName(cleanName)
+                prefs.setHasCompletedLogin(true)
+                syncLocalProfileFromAccount(nameInput = cleanName, identifier = cleanId)
+                liveChatRepo.ensureOwnProfile(r.user.uid, cleanName).onSuccess { _ownProfile.value = it }
+                _authFlowActive.value = false
+                Result.success(Unit)
+            }
+            is com.example.data.repository.AuthResult.Failure -> Result.failure(IllegalArgumentException(r.message))
+            com.example.data.repository.AuthResult.Cancelled -> Result.failure(IllegalArgumentException("বাতিল হয়েছে।"))
+        }
     }
 
-    suspend fun resetAccountPassword(identifier: String, newPassword: String): Result<String> {
+    /**
+     * Forgot password. Mobile number: only after the SMS code proved ownership of the
+     * number (done by the login screen first). Email: Firebase reset link.
+     */
+    /**
+     * Forgot password (no SMS): new password is saved only after the user picks the
+     * Gmail that was linked to this number's account.
+     */
+    suspend fun resetAccountPassword(
+        activityContext: android.content.Context,
+        identifier: String,
+        newPassword: String
+    ): Result<String> {
         val cleanId = identifier.trim()
         if (cleanId.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Enter your mobile number or email."))
+            return Result.failure(IllegalArgumentException("মোবাইল নম্বর লিখুন।"))
         }
-        if (newPassword.length < 4) {
-            return Result.failure(IllegalArgumentException("Enter a new password of at least 4 characters."))
+        if (newPassword.length < MIN_PASSWORD_LENGTH) {
+            return Result.failure(IllegalArgumentException("নতুন পাসওয়ার্ড কমপক্ষে $MIN_PASSWORD_LENGTH অক্ষরের দিন।"))
         }
-        val emailSent = if (cleanId.contains("@") && isOnline.value) {
-            authRepo.sendPasswordReset(cleanId).isSuccess
-        } else {
-            false
+        _authFlowActive.value = true
+        try {
+            val user = authRepo.resetPasswordWithGmail(activityContext, cleanId, newPassword)
+                .getOrElse { return Result.failure(IllegalArgumentException(it.message)) }
+            lastLoginPassword = newPassword
+            refreshKnownGmails()
+            _gmailRequired.value = false
+            prefs.setHasCompletedLogin(true)
+            syncLocalProfileFromAccount(nameInput = user.displayName, identifier = user.phoneNumber ?: cleanId)
+            viewModelScope.launch {
+                liveChatRepo.ensureOwnProfile(user.uid, user.displayName).onSuccess { _ownProfile.value = it }
+            }
+            return Result.success("পাসওয়ার্ড বদলে গেছে।")
+        } finally {
+            _authFlowActive.value = false
         }
-        val newHash = hashPassword(cleanId.lowercase(Locale.ROOT), newPassword)
-        prefs.saveAccountCredentials(cleanId, newHash)
-        val msg = if (emailSent) {
-            "Password updated and reset email sent to $cleanId."
-        } else {
-            "Password updated. You can now log in."
+    }
+
+    // ---- Gmail (required once after login) -------------------------------
+
+    val gmailRecovery by lazy { com.example.data.repository.GmailRecoveryRepository(getApplication()) }
+
+    /** Password typed at the last login (memory only) so a newly chosen Gmail can reset it later. */
+    private var lastLoginPassword: String? = null
+
+    private fun needsGmail(user: FirebaseUser?): Boolean =
+        user != null && !authRepo.hasGoogle(user) && gmailRecovery.localGmails(user.uid).isEmpty()
+
+    /** Shown after every number + password login, and whenever the account has no Gmail yet. */
+    private val _gmailRequired = MutableStateFlow(needsGmail(authRepo.currentUser()))
+    val gmailRequired: StateFlow<Boolean> = _gmailRequired.asStateFlow()
+
+    private val _knownGmails = MutableStateFlow<List<String>>(emptyList())
+    /** Gmails already added to the signed-in account (shown in the popup). */
+    val knownGmails: StateFlow<List<String>> = _knownGmails.asStateFlow()
+
+    private fun refreshKnownGmails() {
+        val user = authRepo.currentUser() ?: return
+        _knownGmails.value = gmailRecovery.localGmails(user.uid)
+        viewModelScope.launch {
+            val cloud = gmailRecovery.cloudGmails()
+            _knownGmails.value = (cloud + gmailRecovery.localGmails(user.uid)).distinct().sorted()
+            if (cloud.isNotEmpty() && _gmailRequired.value && lastLoginPassword == null && needsGmail(user).not()) {
+                // Restored session (not a fresh login) that already has a Gmail: no popup.
+                _gmailRequired.value = false
+            }
         }
-        return Result.success(msg)
+    }
+
+    init {
+        refreshKnownGmails()
+    }
+
+    /** Account has no password yet (old SMS-code login): the Gmail popup also asks for one. */
+    fun currentAccountNeedsPassword(): Boolean {
+        val user = authRepo.currentUser() ?: return false
+        return !authRepo.hasPassword(user) && !user.phoneNumber.isNullOrBlank()
+    }
+
+    /** Opens the phone's Gmail list; the chosen Gmail is added to this account (no limit). */
+    suspend fun linkGmail(activityContext: android.content.Context, password: String?): Result<String> {
+        authRepo.currentUser() ?: return Result.failure(IllegalStateException("আগে Log in করুন।"))
+        if (currentAccountNeedsPassword() && (password == null || password.length < MIN_PASSWORD_LENGTH)) {
+            return Result.failure(IllegalArgumentException("পাসওয়ার্ড কমপক্ষে $MIN_PASSWORD_LENGTH অক্ষরের দিন।"))
+        }
+        val gmail = authRepo.chooseGmailAddress(activityContext).getOrElse { return Result.failure(it) }
+        return addGmailToAccount(gmail, password)
+    }
+
+    /** Typed Gmail (when the phone's Gmail list cannot open). Recovery then uses the emailed link. */
+    suspend fun saveTypedGmail(raw: String, password: String?): Result<String> {
+        authRepo.currentUser() ?: return Result.failure(IllegalStateException("আগে Log in করুন।"))
+        com.example.data.repository.GmailRecoveryRepository.normalize(raw)
+            ?: return Result.failure(IllegalArgumentException("সঠিক Gmail লিখুন, যেমন: name@gmail.com"))
+        if (currentAccountNeedsPassword() && (password == null || password.length < MIN_PASSWORD_LENGTH)) {
+            return Result.failure(IllegalArgumentException("পাসওয়ার্ড কমপক্ষে $MIN_PASSWORD_LENGTH অক্ষরের দিন।"))
+        }
+        return addGmailToAccount(raw, password)
+    }
+
+    private suspend fun addGmailToAccount(gmail: String, password: String?): Result<String> {
+        val user = authRepo.currentUser() ?: return Result.failure(IllegalStateException("আগে Log in করুন।"))
+        if (currentAccountNeedsPassword() && password != null) {
+            authRepo.setPasswordForVerifiedAccount(user.phoneNumber.orEmpty(), password)
+                .onFailure { return Result.failure(IllegalArgumentException(it.message)) }
+            lastLoginPassword = password
+        }
+        return gmailRecovery.addGmail(gmail, lastLoginPassword)
+            .map { it.also { _gmailRequired.value = false; refreshKnownGmails() } }
+            .recoverCatching { throw IllegalArgumentException(it.message ?: "আবার চেষ্টা করুন।") }
+    }
+
+    /** Forgot password (Gmail not on this phone), step 1: email a link to [gmail]. */
+    suspend fun sendResetCodeToGmail(gmail: String): Result<String> {
+        _authFlowActive.value = true
+        return try {
+            authRepo.sendResetCodeToGmail(gmail)
+                .map { "$it-এ একটা লিংক পাঠানো হয়েছে। Gmail খুলে লিংকে চাপুন (না পেলে Spam দেখুন), তারপর এখানে \"পাসওয়ার্ড বদলান\" চাপুন।" }
+                .recoverCatching { throw IllegalArgumentException(it.message) }
+        } finally {
+            _authFlowActive.value = false
+        }
+    }
+
+    /** Forgot password, step 2: after the link was clicked, save the new password. */
+    suspend fun resetPasswordWithGmailCode(identifier: String, gmail: String, newPassword: String): Result<String> {
+        val cleanId = identifier.trim()
+        if (cleanId.isEmpty()) return Result.failure(IllegalArgumentException("মোবাইল নম্বর লিখুন।"))
+        if (newPassword.length < MIN_PASSWORD_LENGTH) {
+            return Result.failure(IllegalArgumentException("নতুন পাসওয়ার্ড কমপক্ষে $MIN_PASSWORD_LENGTH অক্ষরের দিন।"))
+        }
+        _authFlowActive.value = true
+        try {
+            val user = authRepo.resetPasswordWithGmailCode(cleanId, gmail, newPassword)
+                .getOrElse { return Result.failure(IllegalArgumentException(it.message)) }
+            lastLoginPassword = newPassword
+            refreshKnownGmails()
+            _gmailRequired.value = false
+            prefs.setHasCompletedLogin(true)
+            syncLocalProfileFromAccount(nameInput = user.displayName, identifier = user.phoneNumber ?: cleanId)
+            viewModelScope.launch {
+                liveChatRepo.ensureOwnProfile(user.uid, user.displayName).onSuccess { _ownProfile.value = it }
+            }
+            return Result.success("পাসওয়ার্ড বদলে গেছে।")
+        } finally {
+            _authFlowActive.value = false
+        }
     }
 
     suspend fun signInWithGoogleFromLogin(activityContext: android.content.Context): com.example.data.repository.AuthResult {
@@ -440,6 +901,77 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
         return result
+    }
+
+    // ---- Mobile number + SMS code (Firebase Phone Auth) -------------------
+
+    @Volatile
+    private var phoneSignInInProgress = false
+
+    suspend fun sendPhoneLoginCode(
+        activityContext: android.content.Context,
+        rawPhone: String,
+        displayName: String,
+        resendToken: com.google.firebase.auth.PhoneAuthProvider.ForceResendingToken?
+    ): com.example.data.repository.PhoneCodeResult {
+        val e164 = com.example.data.repository.PhoneNumbers.toE164(rawPhone)
+            ?: return com.example.data.repository.PhoneCodeResult.Failure(
+                "সঠিক মোবাইল নম্বর লিখুন, যেমন: 01712345678"
+            )
+        phoneSignInInProgress = true
+        _authFlowActive.value = true
+        val result = authRepo.sendPhoneCode(activityContext, e164, resendToken)
+        when (result) {
+            is com.example.data.repository.PhoneCodeResult.SignedIn -> completePhoneSignIn(result.user, displayName)
+            is com.example.data.repository.PhoneCodeResult.Failure -> phoneSignInInProgress = false
+            is com.example.data.repository.PhoneCodeResult.CodeSent -> Unit
+        }
+        return result
+    }
+
+    suspend fun verifyPhoneLoginCode(
+        verificationId: String,
+        code: String,
+        displayName: String
+    ): com.example.data.repository.AuthResult {
+        phoneSignInInProgress = true
+        val result = authRepo.verifyPhoneCode(verificationId, code)
+        if (result is com.example.data.repository.AuthResult.Success) {
+            completePhoneSignIn(result.user, displayName)
+        } else {
+            phoneSignInInProgress = false
+        }
+        return result
+    }
+
+    private suspend fun completePhoneSignIn(user: FirebaseUser, rawName: String, phoneOverride: String? = null) {
+        try {
+            val phone = phoneOverride ?: user.phoneNumber.orEmpty()
+            val typedName = rawName.trim().take(ChatboxConstants.MAX_DISPLAY_NAME_LENGTH)
+            val localName = localUserProfile.value.displayName.takeIf { it.isNotBlank() && it != "Chatbox User" }
+            // The app opens only after the password step finishes (authFlowActive=false).
+            val base = liveChatRepo.ensureOwnProfile(user.uid, typedName.ifEmpty { localName }).getOrNull()
+            val existingName = base?.displayName?.takeIf { it.isNotBlank() && it != "Chatbox User" }
+            val finalName = typedName.ifEmpty { existingName ?: localName ?: "Chatbox User" }
+            authRepo.updateDisplayName(finalName)
+            syncLocalProfileFromAccount(nameInput = finalName, identifier = phone)
+            liveChatRepo.saveOwnWhatsAppProfile(
+                uid = user.uid,
+                currentShortId = base?.shortId.orEmpty(),
+                displayName = finalName,
+                about = base?.about ?: LiveChatRepository.DEFAULT_ABOUT_TEXT,
+                phoneNumber = phone,
+                previousPhoneNumber = ""
+            ).onSuccess { (profile, _) ->
+                _ownProfile.value = profile
+                prefs.saveLocalUserProfile(localUserProfile.value.copy(shortId = profile.shortId))
+            }.onFailure { e ->
+                Log.w(LIVE_TAG, "phone profile save failed", e)
+                if (base != null) _ownProfile.value = base
+            }
+        } finally {
+            phoneSignInInProgress = false
+        }
     }
 
     private suspend fun syncLocalProfileFromAccount(nameInput: String?, identifier: String) {
@@ -463,11 +995,6 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         prefs.saveLocalUserProfile(updated)
     }
 
-    private fun hashPassword(normalizedIdentifier: String, password: String): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest("chatbox:$normalizedIdentifier:$password".toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
-    }
 
     fun retryEnsureOwnProfile() {
         val user = currentUser.value ?: return
@@ -521,6 +1048,7 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
             }
             if (!savedPath.isNullOrBlank()) {
                 prefs.saveUserAvatarPath(avatarKey, savedPath)
+                currentUser.value?.uid?.let { uid -> publishOwnAvatar(uid, savedPath) }
             }
         }
     }
@@ -537,6 +1065,30 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
             prefs.saveUserAvatarPath(avatarKey, null)
+            currentUser.value?.uid?.let { uid ->
+                liveChatRepo.setOwnPhotoUrl(uid, null).onSuccess {
+                    _ownProfile.value = _ownProfile.value?.copy(photoUrl = "")
+                }
+            }
+        }
+    }
+
+    /**
+     * The DM with [threadId] is on screen: tell the peer we've seen their newest message
+     * (Messenger-style read receipt). Skipped when read receipts are off for this chat.
+     */
+    fun markThreadSeen(threadId: String) {
+        val thread = chatboxThreads.value.firstOrNull { it.id == threadId } ?: return
+        if (thread.isGroup || thread.conversationId.isBlank() || !thread.readReceiptsEnabled) return
+        val uid = currentUser.value?.uid ?: return
+        val lastTheirs = chatboxMessages.value[threadId].orEmpty()
+            .lastOrNull { it.from == "them" && it.id.startsWith("live_") } ?: return
+        val msgId = lastTheirs.id.removePrefix("live_")
+        if (seenReported[thread.conversationId] == msgId) return
+        seenReported[thread.conversationId] = msgId
+        viewModelScope.launch {
+            liveChatRepo.markSeen(thread.conversationId, uid, msgId)
+                .onFailure { seenReported.remove(thread.conversationId, msgId) }
         }
     }
 
@@ -612,7 +1164,10 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setNotifAutoReplyEnabled(enabled: Boolean) {
-        viewModelScope.launch { prefs.setSairaNotifReplyEnabled(enabled) }
+        viewModelScope.launch {
+            prefs.setSairaNotifReplyEnabled(enabled)
+            com.example.saira.SairaKeepAliveService.sync(getApplication())
+        }
     }
 
     fun setLiveLocationEnabled(enabled: Boolean) {
@@ -662,26 +1217,95 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         kind: ChatboxMessageKind = ChatboxMessageKind.TEXT,
         imageUri: String? = null,
         audioPath: String? = null,
-        audioDurationMs: Long? = null
+        audioDurationMs: Long? = null,
+        videoPath: String? = null
     ) {
-        val trimmed = body.trim().take(ChatboxConstants.MAX_MESSAGE_BODY_LENGTH)
-        if (trimmed.isEmpty() && imageUri.isNullOrBlank() && audioPath.isNullOrBlank()) return
+        val thread = chatboxThreads.value.firstOrNull { it.id == threadId }
+        val me = currentUser.value
+        if (thread != null && !thread.isGroup && thread.peerUid.isNotBlank() &&
+            thread.conversationId.isBlank() && me != null
+        ) {
+            // Real person but the server chat isn't created yet: create it first, then send,
+            // so the message really reaches them (never stays only on this phone).
+            viewModelScope.launch {
+                val ok = attachMutex.withLock {
+                    val current = chatboxThreads.value.firstOrNull { it.id == threadId }
+                    if (current != null && current.conversationId.isNotBlank()) true
+                    else runCatching { attachConversation(threadId, thread.peerUid, me.uid) }
+                        .onFailure { Log.w(LIVE_TAG, "attach before send failed", it) }.isSuccess
+                }
+                val target = prefs.chatboxThreads.first().let { list ->
+                    list.firstOrNull { it.id == threadId && it.conversationId.isNotBlank() }
+                        ?: list.firstOrNull { !it.isGroup && it.peerUid == thread.peerUid && it.conversationId.isNotBlank() }
+                }
+                if (!ok || target == null) {
+                    sendChatboxMessageNow(threadId, body, timeString, kind, imageUri, audioPath, audioDurationMs, conversationOverride = null, videoPath = videoPath)
+                    appendSystemNotice(threadId, "মেসেজটি পাঠানো যায়নি। ইন্টারনেট চেক করে আবার পাঠান।")
+                } else {
+                    sendChatboxMessageNow(target.id, body, timeString, kind, imageUri, audioPath, audioDurationMs, conversationOverride = target.conversationId, videoPath = videoPath)
+                }
+            }
+            return
+        }
+        sendChatboxMessageNow(threadId, body, timeString, kind, imageUri, audioPath, audioDurationMs, conversationOverride = null, videoPath = videoPath)
+    }
+
+    private fun sendChatboxMessageNow(
+        threadId: String,
+        body: String,
+        timeString: String,
+        kind: ChatboxMessageKind,
+        imageUri: String?,
+        audioPath: String?,
+        audioDurationMs: Long?,
+        conversationOverride: String?,
+        videoPath: String? = null
+    ) {
+        // Owner sending Saira API keys: cut them out before the message is saved anywhere.
+        val ownerKeyIntake = if (
+            threadId == "saira" && kind == ChatboxMessageKind.TEXT &&
+            SairaPrompts.isOwnerAccount(currentUser.value?.uid, currentUser.value?.phoneNumber, localUserProfile.value.phoneNumber)
+        ) com.example.agent.KeyIntake.extract(body.trim()).takeIf { it.keys.isNotEmpty() } else null
+        val trimmed = if (ownerKeyIntake != null) {
+            ("🔑 ${ownerKeyIntake.keys.size}টা key (লুকানো)" +
+                ownerKeyIntake.redacted.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty())
+                .take(ChatboxConstants.MAX_MESSAGE_BODY_LENGTH)
+        } else body.trim().take(ChatboxConstants.MAX_MESSAGE_BODY_LENGTH)
+        if (trimmed.isEmpty() && imageUri.isNullOrBlank() && audioPath.isNullOrBlank() && videoPath.isNullOrBlank()) return
+        val mediaPath = when (kind) {
+            ChatboxMessageKind.IMAGE -> imageUri
+            ChatboxMessageKind.VOICE -> audioPath
+            ChatboxMessageKind.VIDEO -> videoPath
+            else -> null
+        }?.takeIf { it.isNotBlank() }
 
         // User replied manually -> cancel any pending incoming auto-reply for this thread.
         pendingIncomingAutoReplyJobs.remove(threadId)?.cancel()
 
         val senderDisplayName = ownProfile.value?.displayName?.ifBlank { null }
             ?: localUserProfile.value.displayName
+        val liveThread = chatboxThreads.value.firstOrNull { it.id == threadId }
+        val liveUid = currentUser.value?.uid
+        val liveConversationId = conversationOverride ?: liveThread?.conversationId.orEmpty()
+        val liveMessageId = if (
+            liveConversationId.isNotBlank() && liveUid != null &&
+            ((kind == ChatboxMessageKind.TEXT && trimmed.isNotEmpty()) || mediaPath != null)
+        ) {
+            runCatching { liveChatRepo.newMessageId(liveConversationId) }.getOrNull()
+        } else null
         val userMsg = ChatboxMessage(
-            id = "msg_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}",
+            id = liveMessageId?.let { "live_$it" }
+                ?: "msg_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}",
             from = "me",
             senderName = senderDisplayName,
             text = trimmed,
             time = timeString,
+            sentAtMs = System.currentTimeMillis(),
             kind = kind,
             imageUri = imageUri,
             audioPath = audioPath,
-            audioDurationMs = audioDurationMs
+            audioDurationMs = audioDurationMs,
+            videoUrl = videoPath
         )
         val thread = chatboxThreads.value.firstOrNull { it.id == threadId }
 
@@ -695,7 +1319,57 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                 updatedList
             }
 
-            if (threadId == "saira" && trimmed.isNotEmpty()) {
+            if (liveMessageId != null && liveUid != null) {
+                // Photos / videos / voice notes: upload the file first, then send its
+                // public https link so the other person's phone can show / play it.
+                var remoteUrl: String? = null
+                var uploadFailed = false
+                if (mediaPath != null) {
+                    val up = uploadChatMedia(mediaPath)
+                    remoteUrl = up.getOrNull()
+                    if (remoteUrl == null) {
+                        uploadFailed = true
+                        Log.w(LIVE_TAG, "media upload failed", up.exceptionOrNull())
+                        appendSystemNotice(
+                            threadId,
+                            "ফাইলটি পাঠানো যায়নি (আপলোড ব্যর্থ)। ইন্টারনেট চেক করে আবার পাঠান।"
+                        )
+                    }
+                }
+                val sent = if (uploadFailed) Result.success(Unit) else liveChatRepo.sendLiveMessage(
+                    conversationId = liveConversationId,
+                    senderId = liveUid,
+                    rawBody = if (kind == ChatboxMessageKind.VOICE) "" else trimmed,
+                    imageUrl = remoteUrl.takeIf { kind == ChatboxMessageKind.IMAGE },
+                    audioUrl = remoteUrl.takeIf { kind == ChatboxMessageKind.VOICE },
+                    audioDurationMs = audioDurationMs.takeIf { kind == ChatboxMessageKind.VOICE },
+                    videoUrl = remoteUrl.takeIf { kind == ChatboxMessageKind.VIDEO },
+                    messageId = liveMessageId
+                )
+                if (sent.isFailure) {
+                    Log.w(LIVE_TAG, "live send failed", sent.exceptionOrNull())
+                    appendSystemNotice(
+                        threadId,
+                        "মেসেজটি পাঠানো যায়নি। ইন্টারনেট চেক করে আবার পাঠান।"
+                    )
+                }
+            }
+
+            if (threadId == "saira" && ownerKeyIntake != null) {
+                val report = runCatching {
+                    com.example.agent.KeyIntake.install(getApplication<Application>(), ownerKeyIntake.keys)
+                }.getOrElse { "key বসাতে সমস্যা হয়েছে: ${it.message}" }
+                appendSairaMessageToThread(threadId, report, SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date()))
+            } else if (threadId == "saira" && kind == ChatboxMessageKind.IMAGE && mediaPath != null) {
+                // Photo sent to Saira → she looks at it and analyses it.
+                val sairaReply = generateSairaDirectDmReply(
+                    userMessage = trimmed.ifBlank { "এই ছবিটা ভালো করে দেখে বিশ্লেষণ করো এবং দরকারি সমাধান/পরামর্শ দাও।" },
+                    historyMessages = historySnapshot.dropLast(1),
+                    imagePath = mediaPath
+                )
+                val nowStr = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+                appendSairaMessageToThread(threadId, sairaReply, nowStr)
+            } else if (threadId == "saira" && trimmed.isNotEmpty()) {
                 val sairaReply = generateSairaDirectDmReply(
                     userMessage = trimmed,
                     historyMessages = historySnapshot.dropLast(1)
@@ -707,6 +1381,9 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                 trimmed.isNotEmpty() &&
                 thread != null &&
                 !thread.isGroup &&
+                thread.conversationId.isBlank() &&
+                thread.peerUid.isBlank() &&
+                conversationOverride == null &&
                 oneMinAutoReplyEnabled.value &&
                 threadId !in chatboxBlockedThreads.value &&
                 threadId !in dmMutedPeers.value
@@ -723,8 +1400,13 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
 
     private suspend fun generateSairaDirectDmReply(
         userMessage: String,
-        historyMessages: List<ChatboxMessage>
+        historyMessages: List<ChatboxMessage>,
+        imagePath: String? = null
     ): String {
+        val image = imagePath?.let { com.example.util.AiImagePrep.fromPath(getApplication(), it) }
+        if (imagePath != null && image == null) {
+            return "ছবিটা খুলতে পারছি না 😕 আরেকবার পাঠাবেন? না হলে ছবিতে কী আছে লিখে দিন, আমি সাহায্য করছি।"
+        }
         if (effectiveIsOnline()) {
             val aiHistory = historyMessages
                 .filter { it.kind == ChatboxMessageKind.TEXT && it.text.isNotBlank() }
@@ -736,15 +1418,30 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 }
             val isFirstTurn = historyMessages.none { it.from == "me" }
+            val ownerActive = SairaPrompts.isOwnerAccount(
+                currentUser.value?.uid,
+                currentUser.value?.phoneNumber,
+                localUserProfile.value.phoneNumber
+            )
+            val ownerLabel = if (ownerActive) {
+                ownProfile.value?.displayName?.ifBlank { null }
+                    ?: localUserProfile.value.displayName.ifBlank { null }
+                    ?: "owner"
+            } else ""
             val prompt = SairaPrompts.buildTurnPrompt(
                 question = userMessage,
                 isFirstTurn = isFirstTurn,
                 isContinuation = !isFirstTurn,
-                hourOfDay = clockHourProvider()
+                hourOfDay = clockHourProvider(),
+                ownerLabel = ownerLabel
             )
             val aiAnswer = try {
-                withTimeoutOrNull(25_000L) {
-                    aiCompleter(SairaPrompts.chatSystemInstruction, aiHistory, prompt)
+                if (image != null) {
+                    withTimeoutOrNull(50_000L) {
+                        visionCompleter(SairaPrompts.chatSystemInstructionFor(ownerActive), aiHistory, prompt + SairaPrompts.visionGuidance, image)
+                    }?.trim().orEmpty()
+                } else withTimeoutOrNull(25_000L) {
+                    aiCompleter(SairaPrompts.chatSystemInstructionFor(ownerActive), aiHistory, prompt)
                 }?.trim().orEmpty()
             } catch (e: CancellationException) {
                 throw e
@@ -752,6 +1449,9 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                 ""
             }
             if (aiAnswer.isNotEmpty()) return aiAnswer
+        }
+        if (image != null) {
+            return "এই মুহূর্তে ছবিটা বিশ্লেষণ করতে পারছি না (ইন্টারনেট/সার্ভার ব্যস্ত)। একটু পরে আবার পাঠান।"
         }
         return ChatboxCatalog.getSairaOfflineGuideReply(userMessage)
     }
@@ -846,51 +1546,129 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                 prefs.saveChatboxMessages(map)
             }
             if (!triggerAutoReplyAfterWait) return@launch
+            scheduleIncomingAutoReply(thread, incomingMsg.id, trimmed)
+        }
+    }
+
+    /**
+     * Someone messaged the owner on [thread]. Wait [autoReplyWaitMs]; if the
+     * owner still hasn't answered, Saira replies on the owner's behalf. For live
+     * (Firestore) chats the reply is really SENT, so the other person gets it.
+     */
+    private fun scheduleIncomingAutoReply(thread: ChatboxThread, incomingMsgId: String, incomingText: String) {
+        val threadId = thread.id
+        if (threadId == "saira" || thread.isGroup) return
+        if (incomingText.startsWith(SAIRA_LIVE_PREFIX)) return // never answer another Saira (bot loop)
+        if (threadId in chatboxBlockedThreads.value || threadId in dmMutedPeers.value) return
+        pendingIncomingAutoReplyJobs.remove(threadId)?.cancel()
+
+        val job = viewModelScope.launch {
+            // Saira master switch OFF, or OFF for this chat (DM settings) -> never answer.
+            if (!prefs.sairaChatboxOneMinEnabled.first()) return@launch
+            if (threadId in prefs.sairaOffThreads.first()) return@launch
+
+            val engagedAt = sairaAbsenceEngagedThreads[threadId]
+            val isContinuation = engagedAt != null &&
+                (System.currentTimeMillis() - engagedAt) <= ACTIVE_SAIRA_WINDOW_MS
+            delay(if (isContinuation) continuationDebounceMs else autoReplyWaitMs)
+
             if (threadId in chatboxBlockedThreads.value || threadId in dmMutedPeers.value) return@launch
+            val currentMessages = prefs.chatboxMessages.first()[threadId].orEmpty()
+            val latest = currentMessages.lastOrNull() ?: return@launch
+            // Owner already replied manually in time -> do not auto-reply!
+            if (latest.id != incomingMsgId || latest.from == "me") return@launch
+            // Owner is on line (Chatbox open on screen) -> they answer themselves.
+            // Remember it: if they leave without answering, Saira replies then.
+            if (ownerOnline()) {
+                deferredWhileOnline[threadId] = incomingMsgId to incomingText
+                return@launch
+            }
+            deferredWhileOnline.remove(threadId)
 
-            val job = viewModelScope.launch {
-                val rules = prefs.sairaNotificationRules.first()
-                val matchedRule = SairaNotificationMatcher.findInAppRule(thread.name, SairaPlatform.ANY, rules)
-                val shouldRun = matchedRule != null || prefs.sairaChatboxOneMinEnabled.first()
-                if (!shouldRun) return@launch
+            val ownerName = ownProfile.value?.displayName?.ifBlank { null }
+                ?: localUserProfile.value.displayName
+            // A photo? Saira looks at it (catbox link / local file) and answers about it.
+            val photoPath = latest.imageUri?.takeIf { latest.kind == ChatboxMessageKind.IMAGE && it.isNotBlank() }
+            val photo = photoPath?.let { com.example.util.AiImagePrep.fromPath(getApplication(), it) }
+            val result = evaluateAutoReplyInternal(
+                senderName = thread.name,
+                platform = SairaPlatform.ANY,
+                incomingText = incomingText,
+                peerNameForAbsence = ownerName,
+                peerIdForLocation = threadId,
+                isChatboxAbsence = false,
+                forceContinuation = isContinuation,
+                recentMessagesForHistory = currentMessages.map {
+                    if (it.text.startsWith(SAIRA_LIVE_PREFIX)) it.copy(text = it.text.removePrefix(SAIRA_LIVE_PREFIX)) else it
+                },
+                image = photo,
+                photoUnavailable = photoPath != null && photo == null
+            )
+            if (!result.replied || result.replyText.isBlank()) return@launch
+            // A newer message came in (or the owner answered / came on line) while Saira was
+            // thinking: drop this reply so only ONE answer goes out, for the latest message.
+            if (!isActive) return@launch
+            val stillLatest = prefs.chatboxMessages.first()[threadId].orEmpty().lastOrNull()
+            if (stillLatest?.id != incomingMsgId || !prefs.sairaChatboxOneMinEnabled.first() ||
+                threadId in prefs.sairaOffThreads.first()
+            ) return@launch
+            if (ownerOnline()) {
+                deferredWhileOnline[threadId] = incomingMsgId to incomingText
+                return@launch
+            }
 
-                delay(autoReplyWaitMs)
-
-                if (threadId in chatboxBlockedThreads.value || threadId in dmMutedPeers.value) return@launch
-                val currentMessages = prefs.chatboxMessages.first()[threadId].orEmpty()
-                val latest = currentMessages.lastOrNull() ?: return@launch
-                // Owner already replied manually in time -> do not auto-reply!
-                if (latest.id != incomingMsg.id || latest.from == "me") return@launch
-
-                val result = evaluateAutoReplyInternal(
-                    senderName = thread.name,
-                    platform = SairaPlatform.ANY,
-                    incomingText = trimmed,
-                    peerNameForAbsence = ownProfile.value?.displayName ?: localUserProfile.value.displayName,
-                    peerIdForLocation = threadId,
-                    isChatboxAbsence = false,
-                    forceContinuation = false,
-                    recentMessagesForHistory = currentMessages
-                )
-                if (!result.replied || result.replyText.isBlank()) return@launch
-
+            val freshThread = chatboxThreads.value.firstOrNull { it.id == threadId } ?: thread
+            val myUid = currentUser.value?.uid
+            if (freshThread.conversationId.isNotBlank() && myUid != null) {
+                if (!sendSairaLiveReply(freshThread, myUid, result.replyText)) return@launch
+            } else {
                 val replyTimeStr = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
                 appendSairaMessageToThread(threadId, result.replyText, replyTimeStr)
-                prefs.appendAutoReplyLog(
-                    SairaAutoReplyLog(
-                        id = "log_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}",
-                        contactName = thread.name,
-                        platformLabel = result.platformLabel,
-                        incomingPreview = trimmed.take(120),
-                        sentReply = result.replyText.take(280),
-                        includedLocation = result.includedLocation,
-                        timestampMs = System.currentTimeMillis()
-                    )
-                )
-                pendingIncomingAutoReplyJobs.remove(threadId)
             }
-            pendingIncomingAutoReplyJobs[threadId] = job
+            sairaAbsenceEngagedThreads[threadId] = System.currentTimeMillis()
+            prefs.appendAutoReplyLog(
+                SairaAutoReplyLog(
+                    id = "log_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}",
+                    contactName = thread.name,
+                    platformLabel = if (result.matchedRuleContact != null) "Chatbox · Rule" else "Chatbox 10s",
+                    incomingPreview = incomingText.take(120),
+                    sentReply = result.replyText.take(280),
+                    includedLocation = result.includedLocation,
+                    timestampMs = System.currentTimeMillis()
+                )
+            )
+            pendingIncomingAutoReplyJobs.remove(threadId)
         }
+        pendingIncomingAutoReplyJobs[threadId] = job
+    }
+
+    /** Sends Saira's reply as a real Firestore message from the owner's account. */
+    private suspend fun sendSairaLiveReply(thread: ChatboxThread, myUid: String, replyText: String): Boolean {
+        val conversationId = thread.conversationId
+        val body = (SAIRA_LIVE_PREFIX + replyText.trim()).take(ChatboxConstants.MAX_MESSAGE_BODY_LENGTH)
+        val messageId = runCatching { liveChatRepo.newMessageId(conversationId) }.getOrNull() ?: return false
+        val localMsg = ChatboxMessage(
+            id = "live_$messageId",
+            from = "me",
+            senderName = "Saira",
+            text = body,
+            time = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date()),
+            sentAtMs = System.currentTimeMillis(),
+            kind = ChatboxMessageKind.TEXT
+        )
+        chatboxMessagesMutex.withLock {
+            val map = prefs.chatboxMessages.first().toMutableMap()
+            map[thread.id] = map[thread.id].orEmpty() + localMsg
+            prefs.saveChatboxMessages(map)
+        }
+        val sent = liveChatRepo.sendLiveMessage(
+            conversationId = conversationId,
+            senderId = myUid,
+            rawBody = body,
+            messageId = messageId
+        )
+        if (sent.isFailure) Log.w(LIVE_TAG, "Saira live auto-reply failed", sent.exceptionOrNull())
+        return sent.isSuccess
     }
 
     /**
@@ -942,9 +1720,22 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         peerIdForLocation: String?,
         isChatboxAbsence: Boolean,
         forceContinuation: Boolean,
-        recentMessagesForHistory: List<ChatboxMessage>
+        recentMessagesForHistory: List<ChatboxMessage>,
+        /** The photo the sender attached (Saira looks at it), if any. */
+        image: com.example.data.ai.AiImage? = null,
+        /** A photo was sent but couldn't be loaded — Saira must not pretend she saw it. */
+        photoUnavailable: Boolean = false
     ): SairaAutoReplyTestResult {
         val app = getApplication<Application>()
+        // One place that picks text-only or vision AI for every branch below.
+        suspend fun askAi(sys: String, hist: List<AiChatMessage>, prompt: String): String =
+            if (image != null) {
+                withTimeoutOrNull(50_000L) { visionCompleter(sys, hist, prompt + SairaPrompts.visionGuidance, image) }.orEmpty()
+            } else {
+                withTimeoutOrNull(20_000L) {
+                    aiCompleter(sys, hist, if (photoUnavailable) prompt + SairaPrompts.photoUnavailableNote else prompt)
+                }.orEmpty()
+            }
         val rules = prefs.sairaNotificationRules.first()
         val oneMinEnabled = prefs.sairaChatboxOneMinEnabled.first()
         val liveLocEnabled = prefs.sairaLiveLocationEnabled.first()
@@ -965,7 +1756,7 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
             (peerIdForLocation != null && peerIdForLocation in allowedPeers)
         val locationPermitted = wantsLocation && liveLocEnabled && hasLocPerm && peerExplicitlyAllowedLoc
         val locationSnapshot = if (locationPermitted) {
-            SairaLocationHelper.getBestAvailableLocation(app)
+            SairaLocationHelper.getFreshLocation(app)
         } else {
             null
         }
@@ -988,7 +1779,31 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
             }
             val isContinuation = forceContinuation || priorRuleLogs.isNotEmpty()
             var usedAi = false
-            val replyText = if (!isContinuation) {
+            val replyText = if (!isContinuation && image != null && effectiveIsOnline()) {
+                // First message is a photo: owner's box text, then what the photo shows.
+                val box = SairaNotificationMatcher.buildFirstBoxReply(
+                    senderName = senderName,
+                    rule = matchedRule,
+                    locationSnapshot = locationSnapshot,
+                    hourOfDay = hour
+                )
+                val analysis = try {
+                    askAi(
+                        SairaPrompts.autoReplySystemInstruction, emptyList(),
+                        SairaPrompts.buildNotificationAutoReplyPrompt(
+                            senderName = senderName, platformLabel = platform.label, incomingMessage = incomingText,
+                            taughtGuidance = matchedRule.taughtReplyGuidance, locationText = null,
+                            chatboxUsers = chatboxUsers, hourOfDay = hour, isContinuation = true
+                        )
+                    ).trim().let { if (AiSafeResponses.isSafetyMessage(it)) "" else it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    ""
+                }
+                if (analysis.isNotEmpty()) usedAi = true
+                if (analysis.isNotEmpty()) "$box\n\n$analysis" else box
+            } else if (!isContinuation) {
                 SairaNotificationMatcher.buildFirstBoxReply(
                     senderName = senderName,
                     rule = matchedRule,
@@ -1013,9 +1828,8 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                     isContinuation = true
                 )
                 val aiAttempt = try {
-                    withTimeoutOrNull(20_000L) {
-                        aiCompleter(SairaPrompts.autoReplySystemInstruction, history, prompt)
-                    }?.trim().orEmpty()
+                    askAi(SairaPrompts.autoReplySystemInstruction, history, prompt)
+                        .trim().let { if (AiSafeResponses.isSafetyMessage(it)) "" else it }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -1082,9 +1896,8 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                     isContinuation = forceContinuation
                 )
                 try {
-                    withTimeoutOrNull(20_000L) {
-                        aiCompleter(SairaPrompts.chatSystemInstruction, history, prompt)
-                    }?.trim().orEmpty()
+                    askAi(SairaPrompts.chatSystemInstruction, history, prompt)
+                        .trim().let { if (AiSafeResponses.isSafetyMessage(it)) "" else it }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -1171,6 +1984,11 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun sendChatboxImage(threadId: String, uri: Uri) {
+        val mime = runCatching { getApplication<Application>().contentResolver.getType(uri) }.getOrNull().orEmpty()
+        if (mime.startsWith("video/")) {
+            sendChatboxVideo(threadId, uri)
+            return
+        }
         viewModelScope.launch {
             val savedPath = copyMediaToAppStorage(uri) ?: return@launch
             val now = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
@@ -1181,6 +1999,62 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
                 kind = ChatboxMessageKind.IMAGE,
                 imageUri = savedPath
             )
+        }
+    }
+
+    /** Saira agent → change LIVE app config in Firebase (theme, menus, banner…). Admin only. */
+    suspend fun sairaApplyLiveConfig(instruction: String): Result<String> {
+        val uid = currentUser.value?.uid ?: return Result.failure(IllegalStateException("লগইন নেই"))
+        if (!isAdmin.value && !SairaPrompts.isOwnerAccount(uid, currentUser.value?.phoneNumber, localUserProfile.value.phoneNumber)) {
+            return Result.failure(IllegalStateException("শুধু অ্যাডমিন এটা করতে পারেন"))
+        }
+        val plan = runCatching {
+            com.example.data.ai.AdminPlanInterpreter.interpret(instruction, dynamicConfig.value.customMenus)
+        }.getOrElse { return Result.failure(it) }
+        return sparkAdminRepo.applyAdminAiUpdatePlan(uid, dynamicConfig.value, plan)
+    }
+
+    fun sendChatboxVideo(threadId: String, uri: Uri) {
+        viewModelScope.launch {
+            val savedPath = copyVideoToAppStorage(uri)
+            if (savedPath == null) {
+                showUserNotice("ভিডিওটি পাঠানো যায়নি। ৫০ MB-এর ছোট ভিডিও বেছে নিন।")
+                return@launch
+            }
+            showUserNotice("ভিডিও আপলোড হচ্ছে…")
+            val now = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+            sendChatboxMessage(
+                threadId = threadId,
+                body = "",
+                timeString = now,
+                kind = ChatboxMessageKind.VIDEO,
+                videoPath = savedPath
+            )
+        }
+    }
+
+    private suspend fun copyVideoToAppStorage(uri: Uri): String? = withContext(Dispatchers.IO) {
+        val app = getApplication<Application>()
+        runCatching {
+            val mediaDir = File(app.filesDir, "chat_video").apply { mkdirs() }
+            val outFile = File(mediaDir, "vid_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}.mp4")
+            val input = app.contentResolver.openInputStream(uri) ?: return@runCatching null
+            input.use { inp -> FileOutputStream(outFile).use { out -> inp.copyTo(out) } }
+            if (outFile.length() == 0L || outFile.length() > 50L * 1024 * 1024) {
+                outFile.delete()
+                return@runCatching null
+            }
+            outFile.absolutePath
+        }.getOrNull()
+    }
+
+    private suspend fun uploadChatMedia(path: String): Result<String> {
+        if (path.startsWith("https://")) return Result.success(path)
+        val file = File(path)
+        return if (file.exists()) {
+            com.example.util.MediaHost.upload(file)
+        } else {
+            com.example.util.MediaHost.upload(getApplication(), Uri.parse(path))
         }
     }
 
@@ -1199,102 +2073,50 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /**
+     * Number / 6-digit ID → ONLY a real Chatbox account. Never creates a fake
+     * "Chatbox Friend (…)" contact. Returns an existing real chat's id right away;
+     * otherwise looks the account up: found → opens a real chat with their name,
+     * not found → shows "no Chatbox account on this number/ID".
+     */
     fun openOrCreateDirectThread(name: String, identifier: String = ""): String {
-        val rawName = name.trim()
-        val rawId = identifier.trim()
-
-        // If the user typed a 6-digit ID or phone number into the name field with identifier blank,
-        // promote it to identifier automatically so 6-digit lookup always works.
-        val resolvedIdentifier = when {
-            rawId.isNotEmpty() -> rawId
-            ChatboxConstants.VALID_SHORT_ID_REGEX.matches(rawName) -> rawName
-            rawName.filter { it.isDigit() }.length >= 7 && rawName.none { it.isLetter() } -> rawName
-            else -> ""
-        }
-        val cleanNameInput = if (resolvedIdentifier == rawName && rawId.isEmpty()) "" else rawName
-        val isSixDigitId = ChatboxConstants.VALID_SHORT_ID_REGEX.matches(resolvedIdentifier)
-        val phoneDigits = resolvedIdentifier.filter { it.isDigit() }
-        val isPhone = !isSixDigitId && phoneDigits.length >= 7
-
-        val cleanName = cleanNameInput
-            .take(ChatboxConstants.MAX_DISPLAY_NAME_LENGTH)
-            .ifEmpty {
-                when {
-                    isSixDigitId -> "Chatbox Friend ($resolvedIdentifier)"
-                    isPhone -> "Chatbox Friend (${phoneDigits.takeLast(4)})"
-                    resolvedIdentifier.isNotEmpty() -> resolvedIdentifier.take(ChatboxConstants.MAX_DISPLAY_NAME_LENGTH)
-                    else -> "Chatbox Friend"
-                }
-            }
-
-        val existing = chatboxThreads.value.firstOrNull { thread ->
-            !thread.isGroup && (
-                (cleanNameInput.isNotEmpty() && thread.name.equals(cleanNameInput, ignoreCase = true)) ||
-                    (isSixDigitId && thread.shortId == resolvedIdentifier) ||
-                    (isPhone && thread.phoneNumber.filter { it.isDigit() } == phoneDigits)
+        val query = identifier.trim().ifEmpty { name.trim() }
+        if (query.isEmpty()) return ""
+        val compact = query.removePrefix("#").replace(" ", "")
+        val isId = ChatboxConstants.VALID_SHORT_ID_REGEX.matches(compact)
+        val digits = query.filter { it.isDigit() }
+        val isPhone = !isId && digits.length >= 7 && query.none { it.isLetter() }
+        val existing = chatboxThreads.value.firstOrNull { t ->
+            !t.isGroup && t.id != "saira" && t.peerUid.isNotBlank() && (
+                (isId && t.shortId == compact) ||
+                    (isPhone && t.phoneNumber.filter { it.isDigit() }.let { it.isNotEmpty() && (it == digits || it.takeLast(10) == digits.takeLast(10)) }) ||
+                    (!isId && !isPhone && t.name.equals(query, ignoreCase = true))
                 )
         }
         if (existing != null) return existing.id
-
-        val newId = "dm_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}"
-        val shortId = if (isSixDigitId) {
-            resolvedIdentifier
-        } else {
-            LiveChatRepository.deterministicSixDigitSeed(
-                resolvedIdentifier.ifBlank { newId }
-            )
+        if (!isId && !isPhone) {
+            showUserNotice("নম্বর বা ৬-সংখ্যার ID লিখে খুঁজুন।")
+            return ""
         }
-        val phone = if (isPhone) resolvedIdentifier else ""
-        val initials = if (isSixDigitId && cleanNameInput.isEmpty()) {
-            resolvedIdentifier.take(2)
-        } else {
-            cleanName.split(" ").filter { it.isNotBlank() }.take(2)
-                .joinToString("") { it.take(1).uppercase() }.ifEmpty { cleanName.take(2).uppercase() }
-        }
-
-        val thread = ChatboxThread(
-            id = newId,
-            name = cleanName,
-            shortId = shortId,
-            phoneNumber = phone,
-            role = "Active now",
-            connectionLabel = "You're connected on Chatbox",
-            locationText = "On Chatbox",
-            workBio = "Chatbox member · ID $shortId",
-            avatarLabel = initials,
-            style = AvatarStyle.entries[Random.nextInt(AvatarStyle.entries.size)],
-            online = true,
-            readReceiptsEnabled = true
-        )
-        _pendingCreatedThreads.value = listOf(thread) + _pendingCreatedThreads.value.filterNot { it.id == newId }
         viewModelScope.launch {
-            chatboxThreadsMutex.withLock {
-                val currentStored = prefs.chatboxThreads.first()
-                if (currentStored.none { it.id == newId }) {
-                    prefs.saveChatboxThreads(listOf(thread) + currentStored)
+            when (val state = searchPeer(query)) {
+                is PeerSearchState.Found -> {
+                    val threadId = openChatWithPeer(state.profile)
+                    if (isPhone) updateThreadNow(threadId) { it.copy(phoneNumber = query) }
+                    selectThread(threadId)
+                    selectTab(AppTab.Core(CoreAppTab.CHATBOX))
                 }
-                _pendingCreatedThreads.value = _pendingCreatedThreads.value.filterNot { it.id == newId }
-            }
-            if (isSixDigitId && cleanNameInput.isEmpty() && currentUser.value != null && isOnline.value) {
-                val peerProfile = liveChatRepo.lookupPeerByShortId(resolvedIdentifier)
-                if (peerProfile != null && peerProfile.displayName.isNotBlank()) {
-                    val peerInitials = peerProfile.displayName
-                        .split(" ")
-                        .filter { it.isNotBlank() }
-                        .take(2)
-                        .joinToString("") { it.take(1).uppercase() }
-                        .ifEmpty { peerProfile.displayName.take(2).uppercase() }
-                    updateThread(newId) { existingThread ->
-                        existingThread.copy(
-                            name = peerProfile.displayName,
-                            avatarLabel = peerInitials,
-                            workBio = peerProfile.about.ifBlank { existingThread.workBio }
-                        )
-                    }
-                }
+                is PeerSearchState.NotFound -> showUserNotice(state.message)
+                is PeerSearchState.Failed -> showUserNotice(state.message)
+                PeerSearchState.NeedsLogin -> showUserNotice("আগে Log in করুন।")
+                else -> Unit
             }
         }
-        return newId
+        return ""
+    }
+
+    private fun showUserNotice(text: String) {
+        android.widget.Toast.makeText(getApplication(), text, android.widget.Toast.LENGTH_LONG).show()
     }
 
     fun createGroupWithContact(baseThreadId: String, groupName: String, memberNames: List<String>): String {
@@ -1350,6 +2172,27 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         return newId
+    }
+
+    fun setThreadArchived(threadId: String, archived: Boolean) {
+        viewModelScope.launch { prefs.setChatboxThreadArchived(threadId, archived) }
+    }
+
+    /**
+     * WhatsApp "Delete chat" (for me): removes this chat's messages from this phone and hides it
+     * from the list. Older messages are not synced back; a newer message brings the chat back.
+     */
+    fun deleteChat(threadId: String) {
+        viewModelScope.launch {
+            prefs.setChatboxDeletedAt(threadId, System.currentTimeMillis())
+            chatboxMessagesMutex.withLock {
+                val map = prefs.chatboxMessages.first()
+                if (threadId in map) prefs.saveChatboxMessages(map - threadId)
+            }
+            prefs.setChatboxThreadArchived(threadId, false)
+            updateThread(threadId) { it.copy(unreadCount = 0) }
+            if (_activeThreadId.value == threadId) _activeThreadId.value = null
+        }
     }
 
     fun markThreadUnread(threadId: String, unread: Boolean) {
@@ -1468,6 +2311,359 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    /** Caller presses audio/video call: local dialog + ringing signal to the peer. */
+    fun startCall(threadId: String, peerName: String, isVideo: Boolean) {
+        startCallChecked(threadId, peerName, isVideo, allowLink = true)
+    }
+
+    private fun startCallChecked(threadId: String, peerName: String, isVideo: Boolean, allowLink: Boolean) {
+        if (_activeCall.value != null) {
+            showUserNotice("আরেকটা কল চলছে — আগে সেটা শেষ করুন।")
+            return
+        }
+        val me = currentUser.value
+        if (me == null) {
+            showUserNotice("কল করতে আগে লগইন করুন।")
+            return
+        }
+        val threads = chatboxThreads.value
+        // Call-log entries can point at an old thread id (chats get merged/re-linked):
+        // find the same person again instead of "ringing" into nothing.
+        val thread = threads.firstOrNull { it.id == threadId }
+            ?: threads.firstOrNull { !it.isGroup && it.peerUid.isNotBlank() && it.name.equals(peerName, ignoreCase = true) }
+        if (thread == null) {
+            showUserNotice("$peerName-কে খুঁজে পাওয়া যায়নি — চ্যাট থেকে কল করুন।")
+            return
+        }
+        if (!thread.isGroup && thread.conversationId.isBlank()) {
+            // Not linked to the live conversation yet (e.g. linking failed while offline):
+            // link it now and then place the call, instead of refusing.
+            if (!allowLink) {
+                showUserNotice("$peerName-এর সাথে সংযোগ করা যায়নি। ইন্টারনেট দেখে একবার মেসেজ পাঠিয়ে আবার কল করুন।")
+                return
+            }
+            showUserNotice("$peerName-এর সাথে সংযোগ করছি…")
+            viewModelScope.launch {
+                val linkedId = runCatching { linkThreadForCall(thread, me.uid) }
+                    .onFailure { Log.w(LIVE_TAG, "call link failed", it) }.getOrNull()
+                startCallChecked(linkedId ?: thread.id, peerName, isVideo, allowLink = false)
+            }
+            return
+        }
+        placeCall(thread.id, peerName, isVideo)
+    }
+
+    /** Links [thread] to its Firestore conversation; returns the (possibly merged) thread id once visible. */
+    private suspend fun linkThreadForCall(thread: ChatboxThread, myUid: String): String? {
+        var peerUid = thread.peerUid
+        if (peerUid.isBlank()) {
+            val ident = thread.shortId.ifBlank { thread.phoneNumber }
+            if (ident.isBlank()) return null
+            linkThreadToRealPeer(thread.id, ident, keepCustomName = true, myUid = myUid)
+            peerUid = prefs.chatboxThreads.first().firstOrNull { it.id == thread.id }?.peerUid.orEmpty()
+            if (peerUid.isBlank()) return null
+        } else {
+            attachConversation(thread.id, peerUid, myUid)
+        }
+        // wait until the in-memory thread list shows the link (the signals are sent from it)
+        val linked = withTimeoutOrNull(6_000L) {
+            chatboxThreads.first { list ->
+                list.any { !it.isGroup && it.conversationId.isNotBlank() && (it.id == thread.id || it.peerUid == peerUid) }
+            }
+        } ?: return null
+        return (linked.firstOrNull { it.id == thread.id && it.conversationId.isNotBlank() }
+            ?: linked.firstOrNull { !it.isGroup && it.peerUid == peerUid && it.conversationId.isNotBlank() })?.id
+    }
+
+    private fun placeCall(threadId: String, peerName: String, isVideo: Boolean) {
+        viewModelScope.launch { runCatching { com.example.call.CallIceConfig.refresh() } }
+        val callId = "call_${System.currentTimeMillis()}_${Random.nextInt(1000, 9999)}"
+        _activeCall.value = ActiveChatboxCall(
+            callId = callId,
+            threadId = threadId,
+            peerName = peerName,
+            isVideo = isVideo,
+            isIncoming = false,
+            phase = "ringing",
+            connectedAtMs = 0L
+        )
+        startCallEngine(callId, threadId, peerName, isVideo)
+        sendCallSig(threadId, callId, "start", isVideo)
+        // Send the WebRTC offer right away, while the other phone rings: when they answer,
+        // only their reply has to travel back, so the call connects in a moment.
+        _callEngine.value?.takeIf { it.callId == callId }?.makeOffer()
+        // Nobody answers → stop ringing on our side too and log a missed call.
+        viewModelScope.launch {
+            delay(ChatboxNotifier.RING_TIMEOUT_MS)
+            val cur = _activeCall.value
+            if (cur != null && cur.callId == callId && cur.phase == "ringing") endCall(missed = true)
+        }
+    }
+
+    private fun startCallEngine(callId: String, threadId: String, peerName: String, isVideo: Boolean) {
+        _callEngine.value?.let { if (it.callId != callId) stopCallEngine() else return }
+        val app = getApplication<Application>()
+        val engine = runCatching {
+            com.example.call.CallEngine(app, callId, isVideo) { kind, sdp ->
+                sendCallSdp(threadId, callId, isVideo, kind, sdp)
+            }
+        }.onFailure { Log.w(LIVE_TAG, "call engine start failed", it) }.getOrNull() ?: return
+        _callEngine.value = engine
+        com.example.call.CallForegroundService.start(app, peerName, isVideo)
+        pendingOfferSdp?.let { (id, sdp) ->
+            if (id == callId) {
+                pendingOfferSdp = null
+                engine.acceptOffer(sdp)
+            }
+        }
+    }
+
+    private fun stopCallEngine() {
+        val engine = _callEngine.value
+        _callEngine.value = null
+        engine?.close()
+        callSdpChunks.clear()
+        pendingOfferSdp = null
+        runCatching { com.example.call.CallForegroundService.stop(getApplication()) }
+    }
+
+    private fun clearActiveCall() {
+        _activeCall.value?.callId?.let { endedCallIds.add(it) }
+        _activeCall.value = null
+        stopCallEngine()
+    }
+
+    /** SDP is base64-chunked into hidden call-signal messages (body limit 2000). */
+    private fun sendCallSdp(threadId: String, callId: String, isVideo: Boolean, kind: String, sdp: String) {
+        val thread = chatboxThreads.value.firstOrNull { it.id == threadId } ?: return
+        val convId = thread.conversationId
+        val myUid = currentUser.value?.uid ?: return
+        if (convId.isBlank()) return
+        val encoded = android.util.Base64.encodeToString(sdp.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val chunks = encoded.chunked(SDP_CHUNK_CHARS)
+        // All chunks go out at once (the receiver reassembles by index) — sending them one
+        // after another, each waiting for the server, added seconds to every call.
+        chunks.forEachIndexed { i, chunk ->
+            viewModelScope.launch {
+                val body = CALL_SIG_PREFIX + "$callId|sdp|${if (isVideo) "1" else "0"}|$kind|$i|${chunks.size}|$chunk"
+                var ok = false
+                repeat(2) {
+                    if (!ok) {
+                        val r = runCatching { liveChatRepo.sendLiveMessage(convId, myUid, body) }
+                        ok = r.isSuccess && r.getOrNull()?.isSuccess == true
+                        if (!ok) delay(400)
+                    }
+                }
+                if (!ok) Log.w(LIVE_TAG, "sdp chunk $i send failed")
+            }
+        }
+    }
+
+    private fun handleCallSdpChunk(cur: ActiveChatboxCall?, callId: String, payload: String) {
+        if (cur == null || cur.callId != callId) return
+        val p = payload.split("|", limit = 7)
+        if (p.size < 7) return
+        val kind = p[3]
+        val idx = p[4].toIntOrNull() ?: return
+        val total = p[5].toIntOrNull() ?: return
+        if (total !in 1..40 || idx !in 0 until total) return
+        val key = "$callId|$kind"
+        if (key in callSdpDone) return
+        val arr = callSdpChunks.getOrPut(key) { arrayOfNulls(total) }
+        if (arr.size != total) return
+        arr[idx] = p[6]
+        if (arr.any { it == null }) return
+        callSdpChunks.remove(key)
+        callSdpDone.add(key)
+        val sdp = runCatching {
+            String(android.util.Base64.decode(arr.joinToString(""), android.util.Base64.NO_WRAP), Charsets.UTF_8)
+        }.getOrNull() ?: return
+        when {
+            kind == "offer" && cur.isIncoming -> {
+                val engine = _callEngine.value
+                if (engine != null && engine.callId == callId) engine.acceptOffer(sdp)
+                else pendingOfferSdp = callId to sdp
+            }
+            kind == "answer" && !cur.isIncoming -> {
+                _callEngine.value?.takeIf { it.callId == callId }?.acceptAnswer(sdp)
+            }
+        }
+    }
+
+    /** Callee answers: stop ring notification, connect both sides. */
+    fun acceptCall() {
+        val call = _activeCall.value ?: return
+        if (!call.isIncoming || call.phase != "ringing") return
+        _activeCall.value = call.copy(phase = "connected", connectedAtMs = System.currentTimeMillis())
+        runCatching { ChatboxNotifier.cancelIncomingCall(getApplication(), call.callId) }
+        startCallEngine(call.callId, call.threadId, call.peerName, call.isVideo)
+        sendCallSig(call.threadId, call.callId, "accept", call.isVideo)
+    }
+
+    /** Callee declines: caller sees a missed call. */
+    fun declineCall() {
+        val call = _activeCall.value ?: return
+        if (!call.isIncoming) return
+        runCatching { ChatboxNotifier.cancelIncomingCall(getApplication(), call.callId) }
+        sendCallSig(call.threadId, call.callId, "decline", call.isVideo)
+        clearActiveCall()
+    }
+
+    /**
+     * Dialog closed on either side. [dismissed] = outside-tap (no local log while
+     * still ringing, mirrors the old UI); [missed] = "Mark missed"; otherwise a
+     * normal end with [durationLabel].
+     */
+    fun endCall(missed: Boolean, durationLabel: String? = null, dismissed: Boolean = false) {
+        val call = _activeCall.value ?: return
+        runCatching { ChatboxNotifier.cancelIncomingCall(getApplication(), call.callId) }
+        if (call.phase == "ringing") {
+            if (call.isIncoming) {
+                sendCallSig(call.threadId, call.callId, "decline", call.isVideo)
+            } else {
+                if (!dismissed) {
+                    logChatboxCall(call.threadId, call.peerName, call.isVideo, true, "Missed")
+                }
+                sendCallSig(call.threadId, call.callId, "missed", call.isVideo)
+            }
+        } else {
+            val label = durationLabel ?: connectedDurationLabel(call)
+            logChatboxCall(call.threadId, call.peerName, call.isVideo, missed, if (missed) "Missed" else label)
+            sendCallSig(call.threadId, call.callId, "end", call.isVideo)
+        }
+        clearActiveCall()
+    }
+
+    private fun connectedDurationLabel(call: ActiveChatboxCall): String {
+        val sec = ((System.currentTimeMillis() - call.connectedAtMs) / 1000L).coerceAtLeast(1L)
+        return String.format(Locale.US, "%d:%02d", sec / 60, sec % 60)
+    }
+
+    private fun sendCallSig(threadId: String, callId: String, action: String, isVideo: Boolean) {
+        val thread = chatboxThreads.value.firstOrNull { it.id == threadId } ?: return
+        val convId = thread.conversationId.orEmpty()
+        val myUid = currentUser.value?.uid ?: return
+        if (convId.isBlank()) return // local-only thread: dialog behaves as before
+        val body = (CALL_SIG_PREFIX + "$callId|$action|${if (isVideo) "1" else "0"}")
+            .take(ChatboxConstants.MAX_MESSAGE_BODY_LENGTH)
+        viewModelScope.launch {
+            // the ring/accept/end signal must arrive — retry a couple of times on a flaky network
+            var ok = false
+            repeat(3) { attempt ->
+                if (!ok) {
+                    val r = runCatching { liveChatRepo.sendLiveMessage(convId, myUid, body) }
+                    ok = r.isSuccess && r.getOrNull()?.isSuccess == true
+                    if (!ok) delay(500L * (attempt + 1))
+                }
+            }
+            if (!ok) {
+                Log.w(LIVE_TAG, "call signal $action failed")
+                if (action == "start") showUserNotice("কল পাঠানো যায়নি — ইন্টারনেট সংযোগ দেখুন।")
+            }
+        }
+    }
+
+    /** Peer's call signal arrived over the conversation stream. Never shown in chat. */
+    private fun handleCallSig(
+        thread: ChatboxThread,
+        msg: LiveMessage,
+        myUid: String,
+        finishedCallIds: Set<String> = emptySet()
+    ) {
+        if (thread.isGroup) return
+        val payload = msg.body.removePrefix(CALL_SIG_PREFIX)
+        val parts = payload.split("|")
+        val callId = parts.getOrNull(0)?.trim().orEmpty()
+        val action = parts.getOrNull(1)?.trim().orEmpty()
+        if (callId.isEmpty() || action.isEmpty()) return
+        val isVideo = parts.getOrNull(2) == "1"
+        val sentAtMs = msg.sentAt?.toDate()?.time ?: return
+        val ageMs = System.currentTimeMillis() - sentAtMs
+        val cur = _activeCall.value
+        when (action) {
+            "sdp" -> handleCallSdpChunk(cur, callId, payload)
+            "start" -> {
+                // Only ring for a fresh invite from the peer (never replay old ones). The
+                // window is generous because many phones' clocks are a few minutes off
+                // (that used to silently drop calls); a call that already ended / was
+                // cancelled / answered (a later signal in the stream) never rings.
+                if (!com.example.call.CallSignals.isFreshCallInvite(ageMs)) return
+                if (callId in finishedCallIds) return
+                if (callId in endedCallIds) return
+                if (cur != null) {
+                    if (cur.callId != callId) sendCallSig(thread.id, callId, "decline", isVideo)
+                    return
+                }
+                _activeCall.value = ActiveChatboxCall(
+                    callId = callId,
+                    threadId = thread.id,
+                    peerName = thread.name,
+                    isVideo = isVideo,
+                    isIncoming = true,
+                    phase = "ringing",
+                    connectedAtMs = 0L
+                )
+                runCatching {
+                    ChatboxNotifier.notifyIncomingCall(
+                        getApplication(),
+                        callId,
+                        title = if (isVideo) "ভিডিও কল" else "অডিও কল",
+                        body = "${thread.name} আপনাকে কল করছেন"
+                    )
+                }
+                // Tell the caller this phone is really ringing (their screen: "Calling…" → "Ringing…").
+                sendCallSig(thread.id, callId, "ringing", isVideo)
+                // Safety net if the caller's "missed" signal never arrives: stop ringing after 60 s.
+                viewModelScope.launch {
+                    delay(ChatboxNotifier.RING_TIMEOUT_MS)
+                    val still = _activeCall.value
+                    if (still != null && still.callId == callId && still.isIncoming && still.phase == "ringing") {
+                        runCatching { ChatboxNotifier.cancelIncomingCall(getApplication(), callId) }
+                        logChatboxCall(still.threadId, still.peerName, still.isVideo, true, "Missed")
+                        clearActiveCall()
+                    }
+                }
+            }
+            "ringing" -> {
+                if (cur != null && cur.callId == callId && !cur.isIncoming && cur.phase == "ringing" && !cur.peerRinging) {
+                    _activeCall.value = cur.copy(peerRinging = true)
+                }
+            }
+            "accept" -> {
+                if (cur != null && cur.callId == callId && !cur.isIncoming && cur.phase == "ringing") {
+                    _activeCall.value = cur.copy(phase = "connected", connectedAtMs = System.currentTimeMillis())
+                    // Callee is ready: send the WebRTC offer so voice/video starts flowing.
+                    val engine = _callEngine.value
+                    if (engine == null || engine.callId != callId) {
+                        startCallEngine(cur.callId, cur.threadId, cur.peerName, cur.isVideo)
+                    }
+                    _callEngine.value?.takeIf { it.callId == callId }?.makeOffer()
+                }
+            }
+            "decline", "missed" -> {
+                // decline → caller side; missed → callee side (caller cancelled while ringing).
+                if (cur != null && cur.callId == callId && cur.phase == "ringing") {
+                    clearActiveCall()
+                    if (cur.isIncoming) {
+                        runCatching { ChatboxNotifier.cancelIncomingCall(getApplication(), callId) }
+                    }
+                    logChatboxCall(cur.threadId, cur.peerName, cur.isVideo, true, "Missed")
+                }
+            }
+            "end" -> {
+                if (cur != null && cur.callId == callId) {
+                    clearActiveCall()
+                    when {
+                        cur.phase == "connected" ->
+                            logChatboxCall(cur.threadId, cur.peerName, cur.isVideo, false, connectedDurationLabel(cur))
+                        cur.isIncoming ->
+                            logChatboxCall(cur.threadId, cur.peerName, cur.isVideo, true, "Missed")
+                    }
+                }
+            }
+        }
+    }
+
     fun clearChatboxCallLogs() {
         viewModelScope.launch { prefs.clearChatboxCallLogs() }
     }
@@ -1545,6 +2741,462 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch { prefs.saveLocalSairaSessions(updated) }
     }
 
+    // ---- Live (Firestore) DM sync ------------------------------------------
+    // Local threads are bridged to conversations/{id} so messages actually
+    // reach the other Chatbox user, and their messages arrive here.
+
+    private fun stopLiveSync() {
+        liveConversationsJob?.cancel()
+        liveConversationsJob = null
+        liveMessageJobs.values.forEach { it.cancel() }
+        liveMessageJobs.clear()
+        peerProfileJobs.values.forEach { it.cancel() }
+        peerProfileJobs.clear()
+        seenReported.clear()
+        liveAcceptedConversations.clear()
+        _activeCall.value?.let { call ->
+            runCatching { ChatboxNotifier.cancelIncomingCall(getApplication(), call.callId) }
+        }
+        clearActiveCall()
+    }
+
+    /**
+     * Pull-to-refresh: re-opens the chat / profile listeners (fresh messages, photos, presence)
+     * without touching an ongoing call. Suspends ~briefly so the spinner is visible.
+     */
+    suspend fun refreshLiveData() {
+        val uid = currentUser.value?.uid
+        if (uid != null && _activeCall.value == null) {
+            liveConversationsJob?.cancel()
+            liveMessageJobs.values.forEach { it.cancel() }
+            liveMessageJobs.clear()
+            peerProfileJobs.values.forEach { it.cancel() }
+            peerProfileJobs.clear()
+            startLiveSyncJobs(uid)
+        }
+        delay(900L)
+    }
+
+    private fun startLiveSync(uid: String) {
+        stopLiveSync()
+        startLiveSyncJobs(uid)
+        // Signed in: keep listening for calls after the app is closed (only startable from the foreground).
+        if (com.example.util.AppPresence.foreground) {
+            runCatching { com.example.call.IncomingCallService.sync(getApplication()) }
+        }
+        callConfigJob?.cancel()
+        callConfigJob = viewModelScope.launch {
+            while (isActive) {
+                try {
+                    callConfigRepo.observe().collect {
+                        com.example.call.CallIceConfig.turn = it
+                        // API-based TURN (metered.ca link): fetch fresh credentials now
+                        if (it?.apiUrl?.isNotBlank() == true) launch { com.example.call.CallIceConfig.refresh() }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(LIVE_TAG, "call config sync failed; retrying", e)
+                }
+                delay(60_000L)
+            }
+        }
+    }
+
+    private fun startLiveSyncJobs(uid: String) {
+        liveConversationsJob = viewModelScope.launch {
+            relinkLocalOnlyThreads(uid)
+            while (isActive) {
+                try {
+                    liveChatRepo.observeUserConversations(uid).collect { conversations ->
+                        for (conv in conversations) {
+                            if (conv.status == "closed") continue
+                            val peerUid = conv.participants.firstOrNull { it != uid } ?: continue
+                            if (conv.status == "pending" && conv.createdBy != uid &&
+                                liveAcceptedConversations.add(conv.id)
+                            ) {
+                                liveChatRepo.updateConversationStatus(conv.id, "active")
+                            }
+                            runCatching { ensureLiveThread(conv.id, peerUid) }
+                                .onFailure { Log.w(LIVE_TAG, "ensureLiveThread failed", it) }
+                            if (!liveMessageJobs.containsKey(conv.id)) {
+                                liveMessageJobs[conv.id] = launch { syncLiveMessages(uid, conv.id) }
+                            }
+                            if (!peerProfileJobs.containsKey(peerUid)) {
+                                peerProfileJobs[peerUid] = launch { syncPeerPhoto(peerUid) }
+                            }
+                            // Read receipt: newest of OUR messages the peer has seen.
+                            val peerSeen = conv.seen[peerUid]?.takeIf { it.isNotBlank() }?.let { "live_$it" }
+                            if (peerSeen != null) {
+                                val t = chatboxThreads.value.firstOrNull { it.conversationId == conv.id }
+                                if (t != null && t.peerSeenMessageId != peerSeen) {
+                                    updateThread(t.id) { it.copy(peerSeenMessageId = peerSeen) }
+                                }
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(LIVE_TAG, "conversation sync failed; retrying", e)
+                }
+                delay(15_000L)
+            }
+        }
+    }
+
+    /** Older searches created local-only "Chatbox Friend (…)" threads; link them now. */
+    private suspend fun relinkLocalOnlyThreads(uid: String) {
+        val all = prefs.chatboxThreads.first()
+        // Fake contacts (never linked to a real account and nothing to look up): remove.
+        val fakeIds = all.filter { t ->
+            t.id != "saira" && !t.isGroup && t.peerUid.isBlank() && t.conversationId.isBlank() &&
+                t.phoneNumber.isBlank() && !ChatboxConstants.VALID_SHORT_ID_REGEX.matches(t.shortId)
+        }.map { it.id }.toSet()
+        if (fakeIds.isNotEmpty()) {
+            chatboxThreadsMutex.withLock {
+                prefs.saveChatboxThreads(prefs.chatboxThreads.first().filterNot { it.id in fakeIds })
+            }
+            chatboxMessagesMutex.withLock {
+                prefs.saveChatboxMessages(prefs.chatboxMessages.first() - fakeIds)
+            }
+        }
+        val candidates = all.filter { t ->
+            t.id != "saira" && !t.isGroup && t.id !in fakeIds &&
+                (t.conversationId.isBlank() || t.peerUid.isBlank() || t.name.startsWith("Chatbox Friend")) &&
+                (t.phoneNumber.isNotBlank() || ChatboxConstants.VALID_SHORT_ID_REGEX.matches(t.shortId))
+        }
+        for (t in candidates) {
+            val identifier = t.phoneNumber.ifBlank { t.shortId }
+            val lookup = liveChatRepo.findPeer(identifier)
+            if (lookup.isSuccess && lookup.getOrNull() == null) {
+                // Server confirmed nobody owns this number/ID: the placeholder
+                // thread could never deliver anything, so drop it.
+                chatboxThreadsMutex.withLock {
+                    prefs.saveChatboxThreads(prefs.chatboxThreads.first().filterNot { it.id == t.id })
+                }
+                chatboxMessagesMutex.withLock {
+                    prefs.saveChatboxMessages(prefs.chatboxMessages.first() - t.id)
+                }
+                continue
+            }
+            runCatching { linkThreadToRealPeer(t.id, identifier, keepCustomName = false, myUid = uid) }
+                .onFailure { Log.w(LIVE_TAG, "relink failed", it) }
+        }
+    }
+
+    private suspend fun linkThreadToRealPeer(
+        threadId: String,
+        identifier: String,
+        keepCustomName: Boolean,
+        myUid: String
+    ) {
+        val peer = liveChatRepo.lookupPeerByIdentifier(identifier) ?: return
+        if (peer.uid == myUid) return
+        updateThreadNow(threadId) { t ->
+            val name = if (keepCustomName) t.name else peer.displayName
+            t.copy(
+                name = name,
+                avatarLabel = initialsOf(name),
+                shortId = peer.shortId.ifBlank { t.shortId },
+                workBio = peer.about.ifBlank { "Chatbox member · ID ${peer.shortId.ifBlank { t.shortId }}" },
+                peerUid = peer.uid
+            )
+        }
+        attachConversation(threadId, peer.uid, myUid)
+    }
+
+    private suspend fun attachConversation(threadId: String, peerUid: String, myUid: String) {
+        val conversationId = liveChatRepo.startOrOpenConversation(myUid, peerUid).getOrNull() ?: return
+        val duplicate = prefs.chatboxThreads.first()
+            .firstOrNull { it.conversationId == conversationId && it.id != threadId }
+        if (duplicate != null) {
+            chatboxThreadsMutex.withLock {
+                prefs.saveChatboxThreads(prefs.chatboxThreads.first().filterNot { it.id == threadId })
+            }
+            if (_activeThreadId.value == threadId) _activeThreadId.value = duplicate.id
+        } else {
+            updateThreadNow(threadId) { it.copy(conversationId = conversationId) }
+        }
+    }
+
+    // ---- WhatsApp-style search: number / 6-digit ID → real account or "not found" ----
+
+    private fun isRemoteSearchQuery(query: String): Boolean {
+        val q = query.trim().removePrefix("#").replace(" ", "")
+        if (ChatboxConstants.VALID_SHORT_ID_REGEX.matches(q)) return true
+        return q.none { it.isLetter() } && q.count { it.isDigit() } >= 7
+    }
+
+    suspend fun searchPeer(query: String): PeerSearchState {
+        val q = query.trim()
+        if (!isRemoteSearchQuery(q)) return PeerSearchState.Idle
+        val isId = ChatboxConstants.VALID_SHORT_ID_REGEX.matches(q.removePrefix("#").replace(" ", ""))
+        val what = if (isId) "এই ID-তে" else "এই নম্বরে"
+        val me = currentUser.value ?: return PeerSearchState.NeedsLogin
+        if (!effectiveIsOnline()) {
+            return PeerSearchState.Failed("ইন্টারনেট নেই। সংযোগ চালু করে আবার খুঁজুন।")
+        }
+        val result = liveChatRepo.findPeer(q)
+        val error = result.exceptionOrNull()
+        if (error != null) {
+            Log.w(LIVE_TAG, "peer search failed", error)
+            return PeerSearchState.Failed("খোঁজা যায়নি। একটু পরে আবার চেষ্টা করুন।")
+        }
+        val peer = result.getOrNull()
+            ?: return PeerSearchState.NotFound("$what কোনো Chatbox user নেই")
+        if (peer.uid == me.uid) return PeerSearchState.NotFound("এটি আপনার নিজের account")
+        return PeerSearchState.Found(peer)
+    }
+
+    /** Opens (or creates) a real, Firestore-linked chat with a found account. */
+    fun openChatWithPeer(peer: UserProfile): String {
+        val existing = chatboxThreads.value.firstOrNull { !it.isGroup && it.peerUid == peer.uid }
+        val threadId = existing?.id ?: "dm_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}"
+        val name = peer.displayName.ifBlank { "Chatbox User" }
+        if (existing == null) {
+            val thread = ChatboxThread(
+                id = threadId,
+                name = name,
+                shortId = peer.shortId,
+                role = "Active now",
+                connectionLabel = "You're connected on Chatbox",
+                locationText = "On Chatbox",
+                workBio = peer.about.ifBlank { "Chatbox member · ID ${peer.shortId}" },
+                avatarLabel = initialsOf(name),
+                style = AvatarStyle.entries[Random.nextInt(AvatarStyle.entries.size)],
+                online = true,
+                readReceiptsEnabled = true,
+                peerUid = peer.uid
+            )
+            _pendingCreatedThreads.value = listOf(thread) + _pendingCreatedThreads.value
+            viewModelScope.launch {
+                chatboxThreadsMutex.withLock {
+                    val stored = prefs.chatboxThreads.first()
+                    if (stored.none { it.id == threadId }) prefs.saveChatboxThreads(listOf(thread) + stored)
+                    _pendingCreatedThreads.value = _pendingCreatedThreads.value.filterNot { it.id == threadId }
+                }
+            }
+        } else if (existing.name != name || existing.shortId != peer.shortId) {
+            updateThread(threadId) { it.copy(name = name, avatarLabel = initialsOf(name), shortId = peer.shortId) }
+        }
+        val me = currentUser.value
+        if (me != null && existing?.conversationId.isNullOrBlank()) {
+            viewModelScope.launch {
+                runCatching { attachConversation(threadId, peer.uid, me.uid) }
+                    .onFailure { Log.w(LIVE_TAG, "attach conversation failed", it) }
+            }
+        }
+        return threadId
+    }
+
+    /** Shows the login screen again (used by "login to search" prompts). */
+    fun requestLogin() {
+        viewModelScope.launch { prefs.setHasCompletedLogin(false) }
+    }
+
+    private suspend fun ensureLiveThread(conversationId: String, peerUid: String) {
+        val stored = prefs.chatboxThreads.first()
+        if (stored.any { it.conversationId == conversationId }) return
+        stored.firstOrNull { !it.isGroup && it.peerUid == peerUid }?.let { existing ->
+            updateThreadNow(existing.id) { it.copy(conversationId = conversationId) }
+            return
+        }
+        val profile = liveChatRepo.fetchPeerProfile(peerUid)
+        val name = profile?.displayName ?: "Chatbox User"
+        val shortId = profile?.shortId.orEmpty()
+        val thread = ChatboxThread(
+            id = "live_$conversationId",
+            name = name,
+            shortId = shortId,
+            role = "Active now",
+            connectionLabel = "You're connected on Chatbox",
+            locationText = "On Chatbox",
+            workBio = profile?.about?.ifBlank { null } ?: "Chatbox member · ID $shortId",
+            avatarLabel = initialsOf(name),
+            style = AvatarStyle.entries[Random.nextInt(AvatarStyle.entries.size)],
+            online = true,
+            readReceiptsEnabled = true,
+            peerUid = peerUid,
+            conversationId = conversationId,
+            photoUrl = profile?.photoUrl.orEmpty()
+        )
+        chatboxThreadsMutex.withLock {
+            val current = prefs.chatboxThreads.first()
+            if (current.none { it.conversationId == conversationId || it.id == thread.id ||
+                    (!it.isGroup && it.peerUid == peerUid) }
+            ) {
+                prefs.saveChatboxThreads(listOf(thread) + current)
+            }
+        }
+    }
+
+    /** Keeps every 1:1 thread with [peerUid] showing that person's current profile photo. */
+    private suspend fun syncPeerPhoto(peerUid: String) {
+        while (currentCoroutineContext().isActive) {
+            try {
+                liveChatRepo.observePeerProfile(peerUid).collect { profile ->
+                    if (profile != null) {
+                        _peerPresence.value = _peerPresence.value + (peerUid to (profile.online to profile.lastActiveAtMs))
+                    }
+                    val url = profile?.photoUrl ?: return@collect
+                    chatboxThreads.value
+                        .filter { !it.isGroup && it.peerUid == peerUid && it.photoUrl != url }
+                        .forEach { t -> updateThreadNow(t.id) { it.copy(photoUrl = url) } }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(LIVE_TAG, "peer profile sync failed for $peerUid; retrying", e)
+            }
+            delay(30_000L)
+        }
+    }
+
+    private suspend fun syncLiveMessages(uid: String, conversationId: String) {
+        while (currentCoroutineContext().isActive) {
+            try {
+                liveChatRepo.observeConversationMessages(conversationId, 200L).collect { (items, _) ->
+                    mergeLiveMessages(uid, conversationId, items)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(LIVE_TAG, "message sync failed for $conversationId; retrying", e)
+            }
+            delay(20_000L)
+        }
+    }
+
+    private suspend fun mergeLiveMessages(uid: String, conversationId: String, items: List<LiveMessage>) {
+        val thread = prefs.chatboxThreads.first().firstOrNull { it.conversationId == conversationId } ?: return
+        // Call signaling rides the same stream: handle peer control messages,
+        // never render them in chat and never treat them as chat.
+        if (!thread.isGroup) {
+            val finished = com.example.call.CallSignals.finishedCallIds(
+                items.filter { it.body.startsWith(CALL_SIG_PREFIX) }.map { it.body.removePrefix(CALL_SIG_PREFIX) }
+            )
+            items.forEach { m ->
+                if (m.senderId != uid && m.body.startsWith(CALL_SIG_PREFIX)) {
+                    runCatching { handleCallSig(thread, m, uid, finished) }
+                }
+            }
+        }
+        val fmt = SimpleDateFormat("hh:mm a", Locale.getDefault())
+        var incomingNew = 0
+        var freshIncoming: ChatboxMessage? = null
+        var notifyText: String? = null
+        val freshCutoff = System.currentTimeMillis() - LIVE_AUTO_REPLY_FRESH_MS
+        // "Delete chat": messages from before the delete never come back.
+        val deletedAt = prefs.chatboxDeletedAt.first()[thread.id] ?: 0L
+        chatboxMessagesMutex.withLock {
+            val map = prefs.chatboxMessages.first().toMutableMap()
+            val current = map[thread.id].orEmpty()
+            val known = current.mapTo(HashSet()) { it.id }
+            val additions = items
+                .filter { it.id.isNotBlank() && "live_${it.id}" !in known }
+                .filter { deletedAt == 0L || (it.sentAt?.toDate()?.time ?: Long.MAX_VALUE) > deletedAt }
+                .mapNotNull { m ->
+                    // Hidden call control messages are never chat.
+                    if (m.body.startsWith(CALL_SIG_PREFIX)) return@mapNotNull null
+                    val img = m.imageUrl?.takeIf { it.isNotBlank() }
+                    val aud = m.audioUrl?.takeIf { it.isNotBlank() }
+                    val vid = m.videoUrl?.takeIf { it.isNotBlank() }
+                    val text = m.body.ifBlank {
+                        when {
+                            img != null -> "📷 Photo"
+                            vid != null -> "🎬 Video"
+                            aud != null -> "🎤 Voice message"
+                            else -> ""
+                        }
+                    }
+                    if (text.isBlank()) return@mapNotNull null
+                    val mine = m.senderId == uid
+                    ChatboxMessage(
+                        id = "live_${m.id}",
+                        from = if (mine) "me" else "them",
+                        senderName = if (mine) "" else thread.name,
+                        text = text,
+                        time = fmt.format(m.sentAt?.toDate() ?: Date()),
+                        sentAtMs = m.sentAt?.toDate()?.time ?: System.currentTimeMillis(),
+                        kind = when {
+                            img != null -> ChatboxMessageKind.IMAGE
+                            vid != null -> ChatboxMessageKind.VIDEO
+                            aud != null -> ChatboxMessageKind.VOICE
+                            else -> ChatboxMessageKind.TEXT
+                        },
+                        imageUri = img,
+                        audioPath = aud,
+                        audioDurationMs = m.audioDurationMs.takeIf { aud != null },
+                        videoUrl = vid
+                    )
+                }
+            if (additions.isEmpty()) return@withLock
+            incomingNew = additions.count { it.from == "them" }
+            val freshIds = items
+                .filter { m -> m.senderId != uid && (m.sentAt?.toDate()?.time ?: System.currentTimeMillis()) >= freshCutoff }
+                .mapTo(HashSet()) { "live_${it.id}" }
+            freshIncoming = additions.lastOrNull()?.takeIf { it.from == "them" && it.id in freshIds }
+            notifyText = additions.lastOrNull { it.from == "them" }?.text
+            map[thread.id] = current + additions
+            prefs.saveChatboxMessages(map)
+        }
+        if (incomingNew > 0) {
+            // The real person answered — drop any simulated absence auto-reply.
+            pendingAbsenceJobs.remove(thread.id)?.cancel()
+            if (_activeThreadId.value != thread.id) {
+                updateThread(thread.id) { it.copy(unreadCount = it.unreadCount + incomingNew) }
+            }
+            // Heads-up notification with sound unless the user is already in
+            // this very thread on the foreground.
+            val body = notifyText
+            if (body != null &&
+                (!com.example.util.AppPresence.foreground || _activeThreadId.value != thread.id)
+            ) {
+                runCatching {
+                    ChatboxNotifier.notifyMessage(getApplication(), thread.id, thread.name, body)
+                }
+            }
+        }
+        freshIncoming?.let { msg ->
+            if (msg.kind == ChatboxMessageKind.TEXT && msg.text.isNotBlank()) {
+                scheduleIncomingAutoReply(thread, msg.id, msg.text)
+            } else if (msg.kind == ChatboxMessageKind.IMAGE && !msg.imageUri.isNullOrBlank()) {
+                // Photo (with or without caption): Saira looks at it before answering.
+                scheduleIncomingAutoReply(thread, msg.id, msg.text.ifBlank { "📷 Photo" })
+            }
+        }
+    }
+
+    private suspend fun appendSystemNotice(threadId: String, text: String) {
+        val notice = ChatboxMessage(
+            id = "sys_${System.currentTimeMillis()}_${Random.nextInt(100, 999)}",
+            from = "system",
+            text = text,
+            time = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+        )
+        chatboxMessagesMutex.withLock {
+            val map = prefs.chatboxMessages.first().toMutableMap()
+            map[threadId] = map[threadId].orEmpty() + notice
+            prefs.saveChatboxMessages(map)
+        }
+    }
+
+    private suspend fun updateThreadNow(threadId: String, transform: (ChatboxThread) -> ChatboxThread) {
+        _pendingCreatedThreads.value = _pendingCreatedThreads.value.map {
+            if (it.id == threadId) transform(it) else it
+        }
+        chatboxThreadsMutex.withLock {
+            val list = prefs.chatboxThreads.first().map { if (it.id == threadId) transform(it) else it }
+            prefs.saveChatboxThreads(list)
+        }
+    }
+
+    private fun initialsOf(name: String): String =
+        name.split(" ").filter { it.isNotBlank() }.take(2)
+            .joinToString("") { it.take(1).uppercase() }
+            .ifEmpty { name.take(2).uppercase() }
+
     private fun updateThread(threadId: String, transform: (ChatboxThread) -> ChatboxThread) {
         _pendingCreatedThreads.value = _pendingCreatedThreads.value.map {
             if (it.id == threadId) transform(it) else it
@@ -1558,8 +3210,45 @@ class ChatboxAppViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     companion object {
+        /** Own "online" heartbeat while Chatbox is on screen. */
+        const val PRESENCE_HEARTBEAT_MS = 60_000L
+        /** A peer whose last heartbeat is older than this counts as offline (app killed / no internet). */
+        const val PRESENCE_STALE_MS = 150_000L
+        private const val LIVE_TAG = "ChatboxLiveSync"
         const val DEFAULT_AUTO_REPLY_WAIT_MS = 10_000L
+        /** Marks Saira-written live messages so the other side's Saira never answers them. */
+        const val SAIRA_LIVE_PREFIX = "🤖 Saira: "
+        /** Hidden control message used to ring/accept/end calls. Never shown in chat. */
+        const val CALL_SIG_PREFIX = "\u0001CALL\u0001"
+        private const val SDP_CHUNK_CHARS = 1700
+        // Messages that arrived while the app was closed (up to 6h) still get Saira's reply.
+        private const val LIVE_AUTO_REPLY_FRESH_MS = 6 * 60 * 60 * 1000L
         const val DEFAULT_CONTINUATION_WAIT_MS = 1_500L
         private const val ACTIVE_SAIRA_WINDOW_MS = 15 * 60_000L
+        /** Firebase's minimum password length. */
+        const val MIN_PASSWORD_LENGTH = 6
+    }
+}
+
+internal fun mergeAppUpdate(
+    admin: SparkAppUpdate,
+    release: com.example.agent.GitHubRelease?,
+    installedBuild: Int = com.example.agent.AppSelfUpdater.installedBuildNumber()
+): SparkAppUpdate {
+    val au = com.example.agent.AppSelfUpdater
+    val adminBuild = au.buildNumberOf(admin.version.trim().removePrefix("v"))
+    val releaseBuild = release?.let { au.buildNumberOf(it.tag) } ?: 0
+    val defaultNote = "নতুন ফিচার ও উন্নতি এসেছে। \"এখনই আপডেট\" চাপুন — এপের ভেতরেই ডাউনলোড করে ইনস্টল করুন।"
+    return when {
+        release != null && releaseBuild > installedBuild -> SparkAppUpdate(
+            active = true,
+            version = release.tag.trim().removePrefix("v"),
+            note = admin.note.takeIf { admin.active && adminBuild == releaseBuild && it.isNotBlank() } ?: defaultNote,
+            downloadUrl = ChatboxConstants.GITHUB_RELEASES_BASE_URL + "/latest"
+        )
+        admin.active && adminBuild > installedBuild -> admin.copy(
+            note = admin.note.ifBlank { defaultNote }
+        )
+        else -> SparkAppUpdate(active = false)
     }
 }

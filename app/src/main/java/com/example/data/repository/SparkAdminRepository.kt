@@ -233,6 +233,76 @@ class SparkAdminRepository(private val context: Context) {
         }
     }
 
+    /**
+     * Admin "Cosmos": every Chatbox user's public profile + live presence (admins only — rules).
+     * Emits an empty list when the read is not allowed.
+     */
+    fun observeAllProfiles(): Flow<Result<List<com.example.data.model.UserProfile>>> = callbackFlow {
+        val reg = db.collection("profiles").limit(2000)
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                trySend(Result.success(
+                    snap?.documents.orEmpty().map { d ->
+                        com.example.data.model.UserProfile(
+                            uid = d.id,
+                            displayName = d.getString("displayName") ?: "Chatbox User",
+                            shortId = d.getString("shortId").orEmpty(),
+                            photoUrl = d.getString("photoUrl").orEmpty(),
+                            online = d.getBoolean("online") == true,
+                            lastActiveAtMs = d.getTimestamp("lastActiveAt")?.toDate()?.time ?: 0L
+                        )
+                    }
+                ))
+            }
+        awaitClose { reg.remove() }
+    }.catch { e ->
+        if (e is CancellationException) throw e
+        emit(Result.failure(e))
+    }
+
+    /** Time Capsule: a message the admin seals now that opens for everyone at [TimeCapsule.revealAtMs]. */
+    fun observeTimeCapsule(): Flow<TimeCapsule> = callbackFlow {
+        val reg = db.collection("settings").document("sparkCapsule")
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    trySend(TimeCapsule())
+                    return@addSnapshotListener
+                }
+                trySend(
+                    TimeCapsule(
+                        text = snap?.getString("text").orEmpty(),
+                        revealAtMs = snap?.getTimestamp("revealAt")?.toDate()?.time ?: 0L,
+                        sealedAtMs = snap?.getTimestamp("updatedAt")?.toDate()?.time ?: 0L
+                    )
+                )
+            }
+        awaitClose { reg.remove() }
+    }.catch { e ->
+        if (e is CancellationException) throw e
+        emit(TimeCapsule())
+    }
+
+    /** Seals (or, with blank [text], cancels) the Time Capsule. */
+    suspend fun saveTimeCapsule(uid: String, text: String, revealAtMs: Long): Result<Unit> = try {
+        db.collection("settings").document("sparkCapsule").set(
+            mapOf(
+                "text" to text.trim().take(TimeCapsule.MAX_LENGTH),
+                "revealAt" to com.google.firebase.Timestamp(java.util.Date(revealAtMs)),
+                "updatedBy" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.WRITE, "settings/sparkCapsule")
+        Result.failure(e)
+    }
+
     suspend fun saveSparkDynamicConfig(uid: String, config: SparkDynamicConfig): Result<Unit> {
         val cleanMenus = config.customMenus.take(5).mapNotNull {
             sanitizeCustomMenu(it.id, it.label, it.icon, it.title, it.body)
@@ -720,5 +790,23 @@ class SparkAdminRepository(private val context: Context) {
             title = cleanTitle,
             body = cleanBody
         )
+    }
+}
+
+
+data class TimeCapsule(
+    val text: String = "",
+    val revealAtMs: Long = 0L,
+    val sealedAtMs: Long = 0L
+) {
+    /** Opened capsules stay on everyone's home screen for this long. */
+    fun isOpen(now: Long): Boolean =
+        text.isNotBlank() && revealAtMs > 0L && now >= revealAtMs && now < revealAtMs + SHOW_FOR_MS
+
+    fun isSealed(now: Long): Boolean = text.isNotBlank() && revealAtMs > now
+
+    companion object {
+        const val MAX_LENGTH = 280
+        const val SHOW_FOR_MS = 48 * 3_600_000L
     }
 }

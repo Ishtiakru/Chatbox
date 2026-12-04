@@ -37,7 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
+import com.example.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -62,6 +62,7 @@ import com.example.ui.theme.ChatboxErrorInk
 import com.example.ui.theme.ChatboxPrimary
 import com.example.ui.theme.ChatboxSoftLavender
 import com.example.ui.theme.LocalChatboxColors
+import com.example.util.ChatboxSounds
 import com.example.util.friendlyFirestoreMessage
 import kotlinx.coroutines.launch
 
@@ -206,6 +207,161 @@ fun ProfilePrivacyDialog(
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss) { Text("Done") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ProfileNotificationsDialog(
+    onOpenSaira: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalChatboxColors.current
+    val context = LocalContext.current
+    // Bumped after every change so names/switches re-read the saved values.
+    var revision by remember { mutableStateOf(0) }
+    val msgTitle = remember(revision) { ChatboxSounds.title(context, ChatboxSounds.Kind.MESSAGE) }
+    val callTitle = remember(revision) { ChatboxSounds.title(context, ChatboxSounds.Kind.CALL) }
+    val msgVibrate = remember(revision) { ChatboxSounds.vibrate(context, ChatboxSounds.Kind.MESSAGE) }
+    val callVibrate = remember(revision) { ChatboxSounds.vibrate(context, ChatboxSounds.Kind.CALL) }
+    var pickingFor by remember { mutableStateOf<ChatboxSounds.Kind?>(null) }
+    var playing by remember { mutableStateOf<android.media.Ringtone?>(null) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { runCatching { playing?.stop() } }
+    }
+
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val kind = pickingFor
+        pickingFor = null
+        if (kind != null && result.resultCode == android.app.Activity.RESULT_OK) {
+            @Suppress("DEPRECATION")
+            val uri = result.data?.getParcelableExtra<Uri>(android.media.RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            ChatboxSounds.setTone(context, kind, uri)   // null = "Silent"
+            revision++
+        }
+    }
+
+    fun openPicker(kind: ChatboxSounds.Kind) {
+        runCatching { playing?.stop() }
+        pickingFor = kind
+        val type = if (kind == ChatboxSounds.Kind.MESSAGE) android.media.RingtoneManager.TYPE_NOTIFICATION
+        else android.media.RingtoneManager.TYPE_RINGTONE
+        val intent = Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, type)
+            putExtra(
+                android.media.RingtoneManager.EXTRA_RINGTONE_TITLE,
+                if (kind == ChatboxSounds.Kind.MESSAGE) "Message tone" else "Call ringtone"
+            )
+            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, ChatboxSounds.systemDefault(kind))
+            putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, ChatboxSounds.tone(context, kind))
+        }
+        runCatching { picker.launch(intent) }.onFailure { pickingFor = null }
+    }
+
+    @Composable
+    fun ToneRow(label: String, value: String, kind: ChatboxSounds.Kind, tag: String) {
+        Surface(
+            onClick = { openPicker(kind) },
+            shape = RoundedCornerShape(14.dp),
+            color = colors.fieldBg,
+            border = BorderStroke(1.dp, colors.border),
+            modifier = Modifier.fillMaxWidth().testTag(tag)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.ink)
+                    Text(value, style = MaterialTheme.typography.bodySmall, color = ChatboxPrimary)
+                }
+                TextButton(onClick = {
+                    runCatching { playing?.stop() }
+                    playing = ChatboxSounds.preview(context, kind)
+                }) { Text("▶ শুনুন") }
+            }
+        }
+    }
+
+    @Composable
+    fun VibrateRow(label: String, checked: Boolean, kind: ChatboxSounds.Kind) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = colors.ink, modifier = Modifier.weight(1f))
+            Switch(checked = checked, onCheckedChange = {
+                ChatboxSounds.setVibrate(context, kind, it)
+                revision++
+            })
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = colors.surface),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .heightIn(max = 600.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Notifications", style = MaterialTheme.typography.titleLarge, color = colors.ink)
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close notifications settings")
+                    }
+                }
+
+                Text("Messages", style = MaterialTheme.typography.titleSmall, color = colors.ink)
+                ToneRow("Message tone", msgTitle, ChatboxSounds.Kind.MESSAGE, "notif_message_tone")
+                VibrateRow("Vibrate for messages", msgVibrate, ChatboxSounds.Kind.MESSAGE)
+
+                HorizontalDivider()
+                Text("Calls", style = MaterialTheme.typography.titleSmall, color = colors.ink)
+                ToneRow("Call ringtone", callTitle, ChatboxSounds.Kind.CALL, "notif_call_ringtone")
+                VibrateRow("Vibrate for calls", callVibrate, ChatboxSounds.Kind.CALL)
+
+                Text(
+                    "ফোনের যেকোনো টোন বেছে নিতে পারবেন। \"Silent\" দিলে শব্দ হবে না।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkMuted
+                )
+
+                HorizontalDivider()
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("ফোনের নোটিফিকেশন সেটিংস") }
+                OutlinedButton(
+                    onClick = { onDismiss(); onOpenSaira() },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Saira auto-reply & assistant") }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(onClick = onDismiss) { Text("Done") }
                 }
             }
         }

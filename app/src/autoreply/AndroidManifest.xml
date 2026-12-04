@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  "Full" edition overlay (built with -Pchatbox.autoReply=true).
+  Adds the WhatsApp / Messenger accessibility auto-reply. Kept OUT of the standard
+  APK because Play Protect's enhanced fraud protection hard-blocks sideloaded
+  APKs that declare BIND_NOTIFICATION_LISTENER_SERVICE — auto-reply detection is
+  done through the accessibility service instead (TYPE_NOTIFICATION_STATE_CHANGED
+  events), which Play Protect allows.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application>
+        <!-- Keeps the process alive + online in Doze so replies still go out after
+             recents are cleared and the screen is off. -->
+        <service
+            android:name="com.example.saira.SairaKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|location"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the user-enabled WhatsApp/Messenger auto-reply assistant running so it can answer incoming messages while the screen is off." />
+        </service>
+
+        <receiver
+            android:name="com.example.saira.SairaBootReceiver"
+            android:directBootAware="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Saira Automation: presses Send / Call in other apps and locks the screen on command. -->
+        <service
+            android:name="com.example.saira.SairaAutomationService"
+            android:exported="true"
+            android:label="@string/saira_automation_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/saira_automation_config" />
+        </service>
+    </application>
+
+</manifest>

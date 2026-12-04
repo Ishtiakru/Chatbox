@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ChatboxCatalog
@@ -38,7 +39,6 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -79,7 +79,8 @@ class ChatboxDmRobolectricTest {
     }
 
     private fun advancePastSplashAndEnterChatbox() {
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        // the launch intro runs ≈ 2.7 s of animation clock
+        composeRule.waitUntil(timeoutMillis = 12_000) {
             Shadows.shadowOf(Looper.getMainLooper()).idleFor(300, TimeUnit.MILLISECONDS)
             composeRule.mainClock.advanceTimeBy(300)
             composeRule.onAllNodesWithTag("login_back_button").fetchSemanticsNodes().isNotEmpty() ||
@@ -129,11 +130,10 @@ class ChatboxDmRobolectricTest {
         composeRule.onAllNodesWithTag("chatbox_thread_maya").assertCountEquals(0)
         composeRule.onNodeWithText("No users added yet").assertIsDisplayed()
 
-        // Profile screen must NOT have Log out / Sign out
+        // Profile screen now has Log out option added as requested
         composeRule.onNodeWithTag("nav_profile").performClick()
         composeRule.waitForIdle()
-        composeRule.onAllNodesWithText("Log out", ignoreCase = true).assertCountEquals(0)
-        composeRule.onAllNodesWithText("Sign out", ignoreCase = true).assertCountEquals(0)
+        composeRule.onAllNodesWithText("Log out", ignoreCase = true).assertCountEquals(1)
     }
 
     @Test
@@ -240,6 +240,8 @@ class ChatboxDmRobolectricTest {
                             time = timeStr
                         )
                         messages[tid] = (messages[tid].orEmpty()) + nextMsg
+                        // Simulate the peer opening the chat right away (read receipt).
+                        threads = threads.map { if (it.id == tid) it.copy(peerSeenMessageId = nextMsg.id) else it }
                     },
                     onSendImage = { _, _ -> },
                     onSendVoice = { _, _, _ -> },
@@ -416,6 +418,10 @@ class ChatboxDmRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("ki obostha").assertIsDisplayed()
         composeRule.onNodeWithTag("read_receipt_mini_avatar").assertIsDisplayed()
+        // Tapping the message shows a small "Seen" label.
+        composeRule.onNodeWithText("ki obostha").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Seen").assertIsDisplayed()
 
         // 5) Open Details screen (Screenshot 1)
         composeRule.onNodeWithTag("chatbox_thread_settings").performClick()
@@ -523,42 +529,26 @@ class ChatboxDmRobolectricTest {
         composeRule.onNodeWithTag("chatbox_search_toggle_button").performClick()
         composeRule.waitForIdle()
 
-        // Search by 6-digit ID "685331" and add/open DM
+        // Search by 6-digit ID: WhatsApp-style server lookup. Signed out in tests,
+        // so the card must ask the user to log in — and NO fake thread is created.
         composeRule.onNodeWithTag("chatbox_search_input").performTextInput("685331")
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("chatbox_search_add_user_button").assertIsDisplayed().performClick()
-        composeRule.waitUntil(timeoutMillis = 3_000) {
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
-            composeRule.onAllNodesWithTag("chatbox_thread_screen").fetchSemanticsNodes().isNotEmpty()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(150, TimeUnit.MILLISECONDS)
+            composeRule.onAllNodesWithTag("chatbox_search_login_required").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.waitForIdle()
-
-        // Opens DM thread directly without any Permission denied error
+        composeRule.onNodeWithTag("chatbox_search_login_required").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("chatbox_search_add_user_button").assertCountEquals(0)
         composeRule.onAllNodesWithText("Permission denied", substring = true, ignoreCase = true)
             .assertCountEquals(0)
-        composeRule.onNodeWithTag("chatbox_thread_screen").assertIsDisplayed()
-        composeRule.onAllNodesWithText("685331", substring = true).fetchSemanticsNodes().let { nodes ->
-            assertTrue("Expected created thread to include 685331", nodes.isNotEmpty())
-        }
+        composeRule.onAllNodesWithText("Chatbox Friend", substring = true).assertCountEquals(0)
 
-        // Navigate back -> search by user name "Rahim" and add
-        composeRule.onNodeWithTag("chatbox_thread_back").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chatbox_search_toggle_button").performClick()
-        composeRule.waitForIdle()
+        // Name search never invents a contact; it explains how to find new people.
+        composeRule.onNodeWithTag("chatbox_search_input").performTextClearance()
         composeRule.onNodeWithTag("chatbox_search_input").performTextInput("Rahim")
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chatbox_search_add_user_button").assertIsDisplayed().performClick()
-        composeRule.waitUntil(timeoutMillis = 3_000) {
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
-            composeRule.onAllNodesWithTag("chatbox_thread_screen").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("chatbox_thread_screen").assertIsDisplayed()
-        composeRule.onAllNodesWithText("Rahim", substring = true).fetchSemanticsNodes().let { nodes ->
-            assertTrue("Expected created thread to include Rahim", nodes.isNotEmpty())
-        }
+        composeRule.onNodeWithTag("chatbox_search_hint").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("chatbox_search_add_user_button").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("chatbox_thread_screen").assertCountEquals(0)
     }
 
     @Test
@@ -588,27 +578,18 @@ class ChatboxDmRobolectricTest {
         composeRule.onNodeWithText("Recent").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("calls_empty_state").performScrollTo().assertIsDisplayed()
 
-        // Search by 6-digit user ID and tap small Add button -> Audio Call -> End call -> logged in Recent
+        // An ID that belongs to nobody must NOT create a fake "Chatbox Friend" contact or call.
         composeRule.onNodeWithTag("calls_search_input").performTextInput("774411")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("calls_add_user_button").performClick()
         composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("calls_added_user_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("calls_added_audio_button").performClick()
-        composeRule.waitForIdle()
-
-        composeRule.onNodeWithTag("calls_active_call_dialog").assertIsDisplayed()
-        composeRule.onNodeWithTag("calls_dialog_end").performClick()
-        composeRule.waitUntil(timeoutMillis = 3_000) {
-            Shadows.shadowOf(Looper.getMainLooper()).idleFor(150, TimeUnit.MILLISECONDS)
-            composeRule.onAllNodesWithText("774411", substring = true).fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onAllNodesWithTag("calls_empty_state").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("calls_added_user_dialog").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("calls_active_call_dialog").assertCountEquals(0)
+        composeRule.onAllNodesWithText("Chatbox Friend", substring = true).assertCountEquals(0)
     }
 
     @Test
-    fun `manifest removes sensitive listener permissions and saira shows play protect safe mode`() {
+    fun `standard manifest has no notification listener and saira explains full edition`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val flags = PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES
         val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -622,23 +603,31 @@ class ChatboxDmRobolectricTest {
         }
 
         val requested = pkgInfo.requestedPermissions?.toSet().orEmpty()
-        assertFalse(
-            "WAKE_LOCK should be removed from manifest",
-            requested.contains(Manifest.permission.WAKE_LOCK)
-        )
-        assertFalse(
-            "BIND_NOTIFICATION_LISTENER_SERVICE must NOT be declared to satisfy Play Protect",
-            pkgInfo.services.orEmpty().any {
+        // Standard edition must NOT declare the notification listener: Play
+        // Protect's enhanced fraud protection hard-blocks such sideloaded APKs.
+        // (The listener only ships in the separate "-full" APK.)
+        assertTrue(
+            "Standard APK must not declare BIND_NOTIFICATION_LISTENER_SERVICE",
+            pkgInfo.services.orEmpty().none {
                 it.permission == Manifest.permission.BIND_NOTIFICATION_LISTENER_SERVICE
             }
         )
+        assertTrue(
+            "WAKE_LOCK only belongs to the full edition",
+            !requested.contains(Manifest.permission.WAKE_LOCK)
+        )
+        assertTrue(
+            "Saira Automation (accessibility) only ships in the full edition",
+            pkgInfo.services.orEmpty().none { it.permission == Manifest.permission.BIND_ACCESSIBILITY_SERVICE }
+        )
+        assertTrue("SEND_SMS only belongs to the full edition", !requested.contains(Manifest.permission.SEND_SMS))
         assertEquals(
             "allowBackup must be false",
             0,
             (pkgInfo.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_ALLOW_BACKUP
         )
 
-        // Verify Saira tab displays Play Protect Safe Mode and NOT the old Notification Access prompt
+        // Saira Auto-Reply tab shows the WhatsApp/Messenger card with access status
         composeRule.setContent {
             ChatboxRoot()
         }
@@ -646,11 +635,12 @@ class ChatboxDmRobolectricTest {
         composeRule.onNodeWithTag("nav_saira").performClick()
         composeRule.waitForIdle()
 
+        composeRule.onNodeWithTag("saira_menu_button").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("saira_subtab_rules").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("saira_play_protect_status").performScrollTo().assertIsDisplayed()
-        composeRule.onAllNodesWithText("Notification Access অনুমতি প্রয়োজন", substring = true)
-            .assertCountEquals(0)
+        composeRule.onNodeWithTag("saira_full_edition_button").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -688,15 +678,14 @@ class ChatboxDmRobolectricTest {
                             Result.success(Unit)
                         }
                     },
-                    onResetPassword = { id, newPwd ->
+                    onResetPassword = { _, id, newPwd ->
                         if (id.isBlank() || newPwd.length < 4) {
                             Result.failure(IllegalArgumentException("Invalid reset input"))
                         } else {
                             resetIdentifier = id
                             Result.success("Password updated. You can now log in.")
                         }
-                    },
-                    onGoogleSignIn = { com.example.data.repository.AuthResult.Cancelled }
+                    }
                 )
             }
         }
@@ -757,5 +746,124 @@ class ChatboxDmRobolectricTest {
         composeRule.onNodeWithTag("login_back_button").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertTrue(enteredViaSkip)
+    }
+
+    @Test
+    fun `login has no google or sms option and create account opens with any password`() {
+        var created: Triple<String, String, String>? = null
+        var reset: Pair<String, String>? = null
+
+        composeRule.setContent {
+            ChatboxTheme {
+                AuthLoginScreen(
+                    selectedLanguageCode = "en-US",
+                    initialIdentifier = "",
+                    onLanguageSelected = {},
+                    onBackSkipLogin = null,
+                    onLoginWithCredentials = { _, _ -> Result.failure(IllegalArgumentException("wrong")) },
+                    onCreateAccount = { n, id, pwd ->
+                        created = Triple(n, id, pwd)
+                        Result.success(Unit)
+                    },
+                    onResetPassword = { _, id, pwd ->
+                        reset = id to pwd
+                        Result.success("ok")
+                    }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Release builds: no skip, no Google, no SMS-code option.
+        composeRule.onAllNodesWithTag("login_back_button").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("login_phone_otp_button").assertCountEquals(0)
+        composeRule.onAllNodesWithText("Continue with Google").assertCountEquals(0)
+
+        // Wrong password is rejected and shown.
+        composeRule.onNodeWithTag("login_identifier_input").performTextInput("01712345678")
+        composeRule.onNodeWithTag("login_password_input").performTextInput("anything")
+        composeRule.onNodeWithTag("login_submit_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("wrong").assertExists()
+
+        // Create account: number + any password, no SMS step, no Google button.
+        composeRule.onNodeWithTag("login_create_account_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("create_account_google_button").assertCountEquals(0)
+        composeRule.onNodeWithTag("create_account_name_input").performTextInput("Istiak")
+        composeRule.onNodeWithTag("create_account_identifier_input").performTextInput("01712345678")
+        composeRule.onNodeWithTag("create_account_password_input").performTextInput("secret99")
+        composeRule.onNodeWithTag("create_account_submit_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("phone_otp_dialog").assertCountEquals(0)
+        assertEquals(Triple("Istiak", "01712345678", "secret99"), created)
+
+        // Forgot password goes straight to the Gmail check (in the ViewModel).
+        composeRule.onNodeWithTag("login_forgot_password_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("forgot_new_password_input").performTextInput("newpass1")
+        composeRule.onNodeWithTag("forgot_reset_confirm_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals("01712345678" to "newpass1", reset)
+    }
+
+    @Test
+    fun `gmail popup blocks the app until a gmail is linked`() {
+        var linked = false
+        var calls = 0
+        composeRule.setContent {
+            ChatboxTheme {
+                if (!linked) {
+                    GmailRequiredDialog(
+                        needsPassword = false,
+                        onLinkGmail = { _, _ ->
+                            calls++
+                            if (calls == 1) {
+                                Result.failure(IllegalStateException("একটা Gmail বেছে নিন।"))
+                            } else {
+                                linked = true
+                                Result.success("me@gmail.com")
+                            }
+                        }
+                    )
+                }
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(1_500)
+        composeRule.waitForIdle()
+        // Opened the Gmail list automatically; user dismissed it -> popup stays, no fallback yet.
+        assertEquals(1, calls)
+        composeRule.onNodeWithTag("gmail_required_dialog").assertExists()
+        composeRule.onNodeWithText("একটা Gmail বেছে নিন।").assertExists()
+        composeRule.onAllNodesWithTag("gmail_manual_input").assertCountEquals(0)
+        composeRule.onNodeWithTag("gmail_required_pick_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(2, calls)
+        assertTrue(linked)
+    }
+
+    @Test
+    fun `gmail popup offers typing the gmail when the device picker fails`() {
+        var saved: String? = null
+        composeRule.setContent {
+            ChatboxTheme {
+                GmailRequiredDialog(
+                    needsPassword = false,
+                    knownGmails = listOf("old@gmail.com", "second@gmail.com"),
+                    onLinkGmail = { _, _ -> Result.failure(IllegalStateException("Gmail যুক্ত করা যায়নি।\n(কোড: X)")) },
+                    onSaveTypedGmail = { g, _ ->
+                        if (g.endsWith("@gmail.com")) { saved = g; Result.success(g) }
+                        else Result.failure(IllegalArgumentException("সঠিক Gmail লিখুন"))
+                    }
+                )
+            }
+        }
+        composeRule.mainClock.advanceTimeBy(1_500)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("gmail_known_list").assertExists()
+        composeRule.onNodeWithTag("gmail_manual_input").performScrollTo().performTextInput("me@gmail.com")
+        composeRule.onNodeWithTag("gmail_manual_save_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals("me@gmail.com", saved)
     }
 }

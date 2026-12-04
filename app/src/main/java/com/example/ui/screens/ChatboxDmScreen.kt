@@ -14,6 +14,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -55,6 +57,14 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Unarchive
+import androidx.compose.material.icons.rounded.MarkChatRead
+import androidx.compose.material.icons.rounded.MarkChatUnread
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -68,15 +78,17 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import com.example.ui.i18n.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -103,6 +115,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
@@ -110,6 +123,9 @@ import com.example.data.model.ChatboxConstants
 import com.example.data.model.ChatboxMessage
 import com.example.data.model.ChatboxMessageKind
 import com.example.data.model.ChatboxThread
+import com.example.data.model.messageSentAtMs
+import com.example.data.model.PeerSearchState
+import com.example.data.model.UserProfile
 import com.example.data.model.DisappearingOption
 import com.example.ui.components.ChatboxLogoWithUpdateBadge
 import com.example.ui.components.ChatboxSearchField
@@ -117,6 +133,8 @@ import com.example.ui.components.MessengerAvatar
 import com.example.ui.components.NoticeBanner
 import com.example.ui.components.SairaMetaOrb
 import com.example.ui.components.VoiceNoteBubblePlayer
+import com.example.ui.components.ChatVideoTile
+import com.example.ui.components.ChatVideoPlayerDialog
 import com.example.ui.components.VoiceRecordingBar
 import com.example.ui.components.VoiceNoteRecorder
 import com.example.ui.theme.ChatboxErrorInk
@@ -141,7 +159,8 @@ private val STICKER_EMOJIS = listOf("👍", "❤️", "😂", "😮", "😢", "�
 private enum class InboxFilter(val label: String) {
     ALL("All"),
     UNREAD("Unread"),
-    GROUPS("Groups")
+    GROUPS("Groups"),
+    ARCHIVED("Archived")
 }
 
 @Composable
@@ -158,6 +177,8 @@ fun ChatboxDmScreen(
     isOnline: Boolean,
     appUpdateActive: Boolean,
     ownShortId: String = "482910",
+    /** Admin's opened Time Capsule ("" = none). */
+    timeCapsuleText: String = "",
     onSelectThread: (String) -> Unit,
     onSendMessage: (threadId: String, body: String, timeStr: String) -> Unit,
     onSendImage: (threadId: String, uri: Uri) -> Unit,
@@ -176,10 +197,34 @@ fun ChatboxDmScreen(
     onToggleBlock: (threadId: String) -> Unit,
     onSubmitReport: (threadId: String, peerName: String, reason: String, note: String) -> Unit,
     onLogCall: (threadId: String, peerName: String, isVideo: Boolean, isMissed: Boolean, durationLabel: String) -> Unit,
-    onAppUpdateClick: () -> Unit
+    // 1.0.0.112: call buttons go through the global VM (peer gets a real ring signal).
+    onStartCall: (isVideo: Boolean) -> Unit = {},
+    /** Preferred: the call goes to exactly the chat shown on screen. */
+    onStartCallInThread: ((threadId: String, isVideo: Boolean) -> Unit)? = null,
+    onAppUpdateClick: () -> Unit,
+    onSearchPeer: suspend (String) -> PeerSearchState = { PeerSearchState.Idle },
+    onOpenPeer: (UserProfile) -> String = { "" },
+    onRequestLogin: () -> Unit = {},
+    sairaOffThreadIds: Set<String> = emptySet(),
+    onSetThreadSaira: (threadId: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onMarkThreadSeen: (threadId: String) -> Unit = {},
+    archivedThreadIds: Set<String> = emptySet(),
+    deletedChatAt: Map<String, Long> = emptyMap(),
+    onSetThreadArchived: (threadId: String, archived: Boolean) -> Unit = { _, _ -> },
+    onDeleteChat: (threadId: String) -> Unit = {},
+    shopFeed: List<com.example.data.model.ShopProduct> = emptyList(),
+    onOpenShopProduct: (com.example.data.model.ShopProduct) -> Unit = {},
+    onSellInShop: () -> Unit = {},
+    onOpenShop: () -> Unit = {}
 ) {
     val selectedThread = remember(threads, activeThreadId) {
         threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
+    }
+    // The screen may show a fallback chat when no thread is "active"; call THAT chat.
+    val startCallHere: (Boolean) -> Unit = { video ->
+        val shown = selectedThread
+        val direct = onStartCallInThread
+        if (direct != null && shown != null) direct(shown.id, video) else onStartCall(video)
     }
 
     var searchExpanded by remember { mutableStateOf(false) }
@@ -190,16 +235,19 @@ fun ChatboxDmScreen(
     var showPeerProfileDialog by remember { mutableStateOf(false) }
     var showE2eeInfoDialog by remember { mutableStateOf(false) }
     var showRestorePinDialog by remember { mutableStateOf(false) }
-    var activeCallDialogVideo by remember { mutableStateOf<Boolean?>(null) }
     var openThreadSearchSignal by remember { mutableIntStateOf(0) }
 
-    val filteredThreads = remember(threads, searchQuery, inboxFilter, messagesByThread, peerNicknames) {
+    val filteredThreads = remember(threads, searchQuery, inboxFilter, messagesByThread, peerNicknames, archivedThreadIds, deletedChatAt) {
         val q = searchQuery.trim().lowercase()
         threads.filter { thread ->
+            // Deleted chats stay hidden until a newer message arrives.
+            if (thread.id in deletedChatAt && messagesByThread[thread.id].isNullOrEmpty()) return@filter false
+            val archived = thread.id in archivedThreadIds
             val matchesFilter = when (inboxFilter) {
-                InboxFilter.ALL -> true
-                InboxFilter.UNREAD -> thread.unreadCount > 0
-                InboxFilter.GROUPS -> thread.isGroup
+                InboxFilter.ALL -> !archived || q.isNotEmpty()
+                InboxFilter.UNREAD -> !archived && thread.unreadCount > 0
+                InboxFilter.GROUPS -> !archived && thread.isGroup
+                InboxFilter.ARCHIVED -> archived
             }
             if (!matchesFilter) return@filter false
             if (q.isEmpty()) return@filter true
@@ -224,8 +272,8 @@ fun ChatboxDmScreen(
             isBlocked = selectedThread.id in blockedThreadIds,
             effectiveQuickReaction = effectiveQuickReaction,
             onClose = { showDetails = false },
-            onStartAudioCall = { activeCallDialogVideo = false },
-            onStartVideoCall = { activeCallDialogVideo = true },
+            onStartAudioCall = { startCallHere(false) },
+            onStartVideoCall = { startCallHere(true) },
             onOpenPeerProfile = { showPeerProfileDialog = true },
             onToggleMute = { muted -> onToggleMute(selectedThread.id, muted) },
             onMarkAsUnread = {
@@ -248,7 +296,9 @@ fun ChatboxDmScreen(
             onToggleBlock = { onToggleBlock(selectedThread.id) },
             onSubmitReport = { reason, note ->
                 onSubmitReport(selectedThread.id, selectedThread.name, reason, note)
-            }
+            },
+            sairaEnabled = selectedThread.id !in sairaOffThreadIds,
+            onSairaEnabledChange = { on -> onSetThreadSaira(selectedThread.id, on) }
         )
     } else {
         BoxWithConstraints(
@@ -294,6 +344,7 @@ fun ChatboxDmScreen(
                         activeFilter = inboxFilter,
                         onFilterChange = { inboxFilter = it },
                         publicWelcomeBanner = publicWelcomeBanner,
+                        timeCapsuleText = timeCapsuleText,
                         isOnline = isOnline,
                         appUpdateActive = appUpdateActive,
                         onAppUpdateClick = onAppUpdateClick,
@@ -301,7 +352,19 @@ fun ChatboxDmScreen(
                             onSelectThread(id)
                             onMarkThreadUnread(id, false)
                         },
-                        onCreateDirectThread = onCreateDirectThread
+                        onCreateDirectThread = onCreateDirectThread,
+                        onSearchPeer = onSearchPeer,
+                        onOpenPeer = onOpenPeer,
+                        onRequestLogin = onRequestLogin,
+                        archivedThreadIds = archivedThreadIds,
+                        onMarkThreadUnread = onMarkThreadUnread,
+                        onToggleMute = onToggleMute,
+                        onSetThreadArchived = onSetThreadArchived,
+                        onDeleteChat = onDeleteChat,
+                        shopFeed = shopFeed,
+                        onOpenShopProduct = onOpenShopProduct,
+                        onSellInShop = onSellInShop,
+                        onOpenShop = onOpenShop
                     )
                     HorizontalDivider(modifier = Modifier.width(1.dp).fillMaxHeight(), color = DmHairlineBorder)
                     if (selectedThread != null) {
@@ -320,15 +383,16 @@ fun ChatboxDmScreen(
                             onViewProfile = { showPeerProfileDialog = true },
                             onLearnMoreE2ee = { showE2eeInfoDialog = true },
                             onEnterPin = { showRestorePinDialog = true },
-                            onStartAudioCall = { activeCallDialogVideo = false },
-                            onStartVideoCall = { activeCallDialogVideo = true },
+                            onStartAudioCall = { startCallHere(false) },
+                            onStartVideoCall = { startCallHere(true) },
                             onSendMessage = { body ->
                                 val now = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
                                 onSendMessage(selectedThread.id, body, now)
                             },
                             onSendImage = { uri -> onSendImage(selectedThread.id, uri) },
                             onSendVoice = { file, dur -> onSendVoice(selectedThread.id, file, dur) },
-                            onUnblock = { onToggleBlock(selectedThread.id) }
+                            onUnblock = { onToggleBlock(selectedThread.id) },
+                            onSeen = { onMarkThreadSeen(selectedThread.id) }
                         )
                     }
                 }
@@ -353,6 +417,7 @@ fun ChatboxDmScreen(
                         activeFilter = inboxFilter,
                         onFilterChange = { inboxFilter = it },
                         publicWelcomeBanner = publicWelcomeBanner,
+                        timeCapsuleText = timeCapsuleText,
                         isOnline = isOnline,
                         appUpdateActive = appUpdateActive,
                         onAppUpdateClick = onAppUpdateClick,
@@ -361,7 +426,19 @@ fun ChatboxDmScreen(
                             onMarkThreadUnread(id, false)
                             showMobileThread = true
                         },
-                        onCreateDirectThread = onCreateDirectThread
+                        onCreateDirectThread = onCreateDirectThread,
+                        onSearchPeer = onSearchPeer,
+                        onOpenPeer = onOpenPeer,
+                        onRequestLogin = onRequestLogin,
+                        archivedThreadIds = archivedThreadIds,
+                        onMarkThreadUnread = onMarkThreadUnread,
+                        onToggleMute = onToggleMute,
+                        onSetThreadArchived = onSetThreadArchived,
+                        onDeleteChat = onDeleteChat,
+                        shopFeed = shopFeed,
+                        onOpenShopProduct = onOpenShopProduct,
+                        onSellInShop = onSellInShop,
+                        onOpenShop = onOpenShop
                     )
                 } else {
                     ChatboxThreadPane(
@@ -379,15 +456,16 @@ fun ChatboxDmScreen(
                         onViewProfile = { showPeerProfileDialog = true },
                         onLearnMoreE2ee = { showE2eeInfoDialog = true },
                         onEnterPin = { showRestorePinDialog = true },
-                        onStartAudioCall = { activeCallDialogVideo = false },
-                        onStartVideoCall = { activeCallDialogVideo = true },
+                        onStartAudioCall = { startCallHere(false) },
+                        onStartVideoCall = { startCallHere(true) },
                         onSendMessage = { body ->
                             val now = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
                             onSendMessage(selectedThread.id, body, now)
                         },
                         onSendImage = { uri -> onSendImage(selectedThread.id, uri) },
                         onSendVoice = { file, dur -> onSendVoice(selectedThread.id, file, dur) },
-                        onUnblock = { onToggleBlock(selectedThread.id) }
+                        onUnblock = { onToggleBlock(selectedThread.id) },
+                        onSeen = { onMarkThreadSeen(selectedThread.id) }
                     )
                 }
             }
@@ -414,7 +492,8 @@ fun ChatboxDmScreen(
                     MessengerAvatar(
                         label = shownName,
                         size = 76.dp,
-                        showOnlineDot = selectedThread.online && selectedThread.id !in blockedThreadIds
+                        showOnlineDot = selectedThread.online && selectedThread.id !in blockedThreadIds,
+                        photoUrl = selectedThread.photoUrl
                     )
                     Text(
                         text = shownName,
@@ -480,7 +559,7 @@ fun ChatboxDmScreen(
                     ) {
                         OutlinedButton(onClick = {
                             showPeerProfileDialog = false
-                            activeCallDialogVideo = false
+                            startCallHere(false)
                         }) {
                             Icon(Icons.Rounded.Phone, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -488,7 +567,7 @@ fun ChatboxDmScreen(
                         }
                         OutlinedButton(onClick = {
                             showPeerProfileDialog = false
-                            activeCallDialogVideo = true
+                            startCallHere(true)
                         }) {
                             Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -617,96 +696,9 @@ fun ChatboxDmScreen(
         )
     }
 
-    // Active Call Dialog
-    val isVideoCall = activeCallDialogVideo
-    if (isVideoCall != null && selectedThread != null) {
-        val shownName = peerNicknames[selectedThread.id]?.takeIf { it.isNotBlank() } ?: selectedThread.name
-        var elapsedSec by remember(selectedThread.id, isVideoCall) { mutableIntStateOf(0) }
-        LaunchedEffect(selectedThread.id, isVideoCall) {
-            while (true) {
-                delay(1000)
-                elapsedSec++
-            }
-        }
-        val statusText = if (elapsedSec < 3) {
-            "Ringing…"
-        } else {
-            val mins = (elapsedSec - 3) / 60
-            val secs = (elapsedSec - 3) % 60
-            String.format(Locale.US, "Connected · %d:%02d", mins, secs)
-        }
-
-        Dialog(onDismissRequest = { activeCallDialogVideo = null }) {
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = Color(0xFF1E1930),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    MessengerAvatar(
-                        label = shownName,
-                        size = 84.dp,
-                        showOnlineDot = true
-                    )
-                    Text(
-                        text = shownName,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "${if (isVideoCall) "Video call" else "Audio call"} · $statusText",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.8f)
-                    )
-                    Row(
-                        modifier = Modifier.padding(top = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                onLogCall(selectedThread.id, shownName, isVideoCall, true, "Missed")
-                                activeCallDialogVideo = null
-                            },
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
-                        ) {
-                            Text("Mark missed")
-                        }
-                        Surface(
-                            onClick = {
-                                val mins = (elapsedSec - 3).coerceAtLeast(1) / 60
-                                val secs = (elapsedSec - 3).coerceAtLeast(1) % 60
-                                val dur = String.format(Locale.US, "%d:%02d", mins, secs)
-                                onLogCall(selectedThread.id, shownName, isVideoCall, false, dur)
-                                activeCallDialogVideo = null
-                            },
-                            shape = CircleShape,
-                            color = Color(0xFFE53935),
-                            modifier = Modifier
-                                .size(56.dp)
-                                .testTag("call_dialog_end")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CallEnd,
-                                    contentDescription = "End call",
-                                    tint = Color.White
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ChatboxInboxPane(
     modifier: Modifier,
@@ -724,17 +716,47 @@ private fun ChatboxInboxPane(
     activeFilter: InboxFilter,
     onFilterChange: (InboxFilter) -> Unit,
     publicWelcomeBanner: String,
+    timeCapsuleText: String = "",
     isOnline: Boolean,
     appUpdateActive: Boolean,
     onAppUpdateClick: () -> Unit,
     onSelectThread: (String) -> Unit,
-    onCreateDirectThread: (name: String, identifier: String) -> String
+    onCreateDirectThread: (name: String, identifier: String) -> String,
+    onSearchPeer: suspend (String) -> PeerSearchState = { PeerSearchState.Idle },
+    onOpenPeer: (UserProfile) -> String = { "" },
+    onRequestLogin: () -> Unit = {},
+    archivedThreadIds: Set<String> = emptySet(),
+    onMarkThreadUnread: (threadId: String, unread: Boolean) -> Unit = { _, _ -> },
+    onToggleMute: (threadId: String, muted: Boolean) -> Unit = { _, _ -> },
+    onSetThreadArchived: (threadId: String, archived: Boolean) -> Unit = { _, _ -> },
+    onDeleteChat: (threadId: String) -> Unit = {},
+    shopFeed: List<com.example.data.model.ShopProduct> = emptyList(),
+    onOpenShopProduct: (com.example.data.model.ShopProduct) -> Unit = {},
+    onSellInShop: () -> Unit = {},
+    onOpenShop: () -> Unit = {}
 ) {
     val colors = LocalChatboxColors.current
+    var actionThread by remember { mutableStateOf<ChatboxThread?>(null) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val activeContacts = remember(threads, blockedThreadIds) {
         threads.filter { !it.isGroup && it.online && it.id !in blockedThreadIds }
     }
     val trimmedQuery = searchQuery.trim()
+    val isRemoteQuery = remember(trimmedQuery) {
+        val q = trimmedQuery.removePrefix("#").replace(" ", "")
+        ChatboxConstants.VALID_SHORT_ID_REGEX.matches(q) ||
+            (q.none { it.isLetter() } && q.count { it.isDigit() } >= 7)
+    }
+    var peerSearch by remember { mutableStateOf<PeerSearchState>(PeerSearchState.Idle) }
+    LaunchedEffect(trimmedQuery, isRemoteQuery) {
+        if (!isRemoteQuery) {
+            peerSearch = PeerSearchState.Idle
+            return@LaunchedEffect
+        }
+        peerSearch = PeerSearchState.Searching
+        delay(450)
+        peerSearch = onSearchPeer(trimmedQuery)
+    }
     val hasExactThread = remember(threads, trimmedQuery) {
         if (trimmedQuery.isEmpty()) true
         else {
@@ -792,7 +814,7 @@ private fun ChatboxInboxPane(
                 ChatboxSearchField(
                     value = searchQuery,
                     onValueChange = onSearchChange,
-                    placeholder = "Search name or 6-digit ID…",
+                    placeholder = "নাম, মোবাইল নম্বর বা ৬-সংখ্যার ID…",
                     testTag = "chatbox_search_input"
                 )
             }
@@ -807,6 +829,17 @@ private fun ChatboxInboxPane(
                 .testTag("chatbox_inbox_lazy_list"),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            // Facebook-stories-style strip of the latest Shop posts → tap opens that product.
+            if (shopFeed.isNotEmpty() && searchQuery.isBlank() && activeFilter != InboxFilter.ARCHIVED) {
+                item(key = "inbox_shop_stories") {
+                    ShopStoriesStrip(
+                        products = shopFeed,
+                        onOpen = onOpenShopProduct,
+                        onSell = onSellInShop,
+                        onSeeAll = onOpenShop
+                    )
+                }
+            }
             if (activeContacts.isNotEmpty() && searchQuery.isBlank()) {
                 item(key = "inbox_active_strip") {
                     Row(
@@ -831,7 +864,8 @@ private fun ChatboxInboxPane(
                                 MessengerAvatar(
                                     label = shown,
                                     size = 50.dp,
-                                    showOnlineDot = true
+                                    showOnlineDot = true,
+                                    photoUrl = contact.photoUrl
                                 )
                                 Text(
                                     text = shown.substringBefore(" "),
@@ -854,6 +888,8 @@ private fun ChatboxInboxPane(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     InboxFilter.entries.forEach { filter ->
+                        // "Archived" only shows once something is archived.
+                        if (filter == InboxFilter.ARCHIVED && archivedThreadIds.isEmpty() && activeFilter != filter) return@forEach
                         val selected = filter == activeFilter
                         FilterChip(
                             selected = selected,
@@ -868,6 +904,13 @@ private fun ChatboxInboxPane(
                 }
             }
 
+            if (timeCapsuleText.isNotBlank()) {
+                item(key = "inbox_time_capsule") {
+                    Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        TimeCapsuleBanner(text = timeCapsuleText)
+                    }
+                }
+            }
             if (publicWelcomeBanner.isNotBlank()) {
                 item(key = "inbox_welcome_banner") {
                     Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
@@ -885,65 +928,25 @@ private fun ChatboxInboxPane(
                     }
                 }
             }
-            if (trimmedQuery.isNotEmpty() && !hasExactThread) {
-                item(key = "inbox_search_add_user") {
-                    val isSixDigitSearch = ChatboxConstants.VALID_SHORT_ID_REGEX.matches(trimmedQuery)
-                    Surface(
-                        onClick = {
-                            val id = onCreateDirectThread(trimmedQuery, "")
-                            onSelectThread(id)
+            if (trimmedQuery.isNotEmpty() && isRemoteQuery) {
+                item(key = "inbox_peer_search_result") {
+                    PeerSearchResultCard(
+                        state = peerSearch,
+                        onOpen = { profile ->
+                            val id = onOpenPeer(profile)
+                            if (id.isNotBlank()) onSelectThread(id)
                             onSearchChange("")
                             if (searchExpanded) onToggleSearch()
                         },
-                        shape = RoundedCornerShape(16.dp),
-                        color = DmLavenderSoft.copy(alpha = 0.65f),
-                        border = BorderStroke(1.dp, DmHairlineBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                            .testTag("chatbox_search_add_user_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color.White,
-                                modifier = Modifier.size(42.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        tint = DmLavenderAccent,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (isSixDigitSearch) {
-                                        "Add & chat with ID $trimmedQuery"
-                                    } else {
-                                        "Add & chat with \"$trimmedQuery\""
-                                    },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = DmInkDark
-                                )
-                                Text(
-                                    text = if (isSixDigitSearch) {
-                                        "Tap to find and message this 6-digit Chatbox ID"
-                                    } else {
-                                        "Tap to start a Chatbox conversation"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = DmInkMuted
-                                )
-                            }
-                        }
+                        onRequestLogin = onRequestLogin
+                    )
+                }
+            } else if (trimmedQuery.isNotEmpty() && !hasExactThread) {
+                item(key = "inbox_search_hint") {
+                    Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).testTag("chatbox_search_hint")) {
+                        NoticeBanner(
+                            text = "নতুন কাউকে খুঁজতে তার মোবাইল নম্বর বা ৬-সংখ্যার Chatbox ID লিখুন।"
+                        )
                     }
                 }
             }
@@ -1019,6 +1022,8 @@ private fun ChatboxInboxPane(
                             if (lastMsg.from == "me") "You sent a photo" else "Sent a photo"
                         lastMsg.kind == ChatboxMessageKind.VOICE ->
                             if (lastMsg.from == "me") "You sent a voice note" else "Sent a voice note"
+                        lastMsg.kind == ChatboxMessageKind.VIDEO ->
+                            if (lastMsg.from == "me") "You sent a video" else "Sent a video"
                         lastMsg.from == "me" -> "You: ${lastMsg.text}"
                         else -> lastMsg.text
                     }
@@ -1028,7 +1033,14 @@ private fun ChatboxInboxPane(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (isSelected) DmLavenderSoft.copy(alpha = 0.7f) else Color.Transparent)
-                            .clickable { onSelectThread(thread.id) }
+                            .combinedClickable(
+                                onClick = { onSelectThread(thread.id) },
+                                onLongClick = {
+                                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                    actionThread = thread
+                                },
+                                onLongClickLabel = "Chat options"
+                            )
                             .padding(horizontal = 12.dp, vertical = 10.dp)
                             .testTag("chatbox_thread_${thread.id}"),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1037,7 +1049,8 @@ private fun ChatboxInboxPane(
                         MessengerAvatar(
                             label = shownName,
                             size = 52.dp,
-                            showOnlineDot = thread.online && !isBlocked
+                            showOnlineDot = thread.online && !isBlocked,
+                            photoUrl = thread.photoUrl
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
@@ -1121,6 +1134,245 @@ private fun ChatboxInboxPane(
             }
         }
     }
+    actionThread?.let { t ->
+        val shownName = peerNicknames[t.id]?.takeIf { it.isNotBlank() } ?: t.name
+        ChatThreadActionsSheet(
+            name = shownName,
+            photoUrl = t.photoUrl,
+            isArchived = t.id in archivedThreadIds,
+            isUnread = t.unreadCount > 0,
+            isMuted = t.id in mutedThreadIds,
+            onDismiss = { actionThread = null },
+            onArchive = { onSetThreadArchived(t.id, t.id !in archivedThreadIds) },
+            onToggleRead = { onMarkThreadUnread(t.id, t.unreadCount <= 0) },
+            onToggleMute = { onToggleMute(t.id, t.id !in mutedThreadIds) },
+            onDelete = { onDeleteChat(t.id) }
+        )
+    }
+}
+
+@Composable
+private fun ShopStoriesStrip(
+    products: List<com.example.data.model.ShopProduct>,
+    onOpen: (com.example.data.model.ShopProduct) -> Unit,
+    onSell: () -> Unit,
+    onSeeAll: () -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp).testTag("chatbox_shop_stories")) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)
+        ) {
+            Text("🛍️ শপের নতুন পোস্ট", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = DmInkDark, modifier = Modifier.weight(1f))
+            TextButton(onClick = onSeeAll) { Text("সব দেখুন ›", color = DmLavenderAccent, style = MaterialTheme.typography.labelLarge) }
+        }
+        androidx.compose.foundation.lazy.LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)
+        ) {
+            item(key = "sell") { ShopSellStoryCard(onSell) }
+            items(products, key = { it.id }) { p -> ShopStoryCard(p) { onOpen(p) } }
+        }
+    }
+}
+
+@Composable
+private fun ShopSellStoryCard(onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White,
+        border = androidx.compose.foundation.BorderStroke(1.dp, DmHairlineBorder),
+        modifier = Modifier.width(108.dp).height(176.dp).testTag("chatbox_shop_sell_card")
+    ) {
+        Column {
+            Box(
+                Modifier.fillMaxWidth().weight(1f).background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(listOf(DmLavenderSoft, Color(0xFFFFE3D3)))
+                ),
+                contentAlignment = Alignment.Center
+            ) { Text("🛒", fontSize = 40.sp) }
+            Box(Modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.TopCenter) {
+                Surface(
+                    shape = CircleShape,
+                    color = DmLavenderAccent,
+                    border = androidx.compose.foundation.BorderStroke(3.dp, Color.White),
+                    modifier = Modifier.offset(y = (-16).dp).size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                }
+                Text(
+                    "বিক্রি করুন",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = DmInkDark,
+                    modifier = Modifier.padding(top = 22.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShopStoryCard(p: com.example.data.model.ShopProduct, onClick: () -> Unit) {
+    val isNew = p.kind == com.example.data.model.ShopKind.NEW
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFFEDEDF0),
+        modifier = Modifier.width(108.dp).height(176.dp).testTag("chatbox_shop_story_${p.id}")
+    ) {
+        Box {
+            val img = p.images.firstOrNull()
+            if (img.isNullOrBlank()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("🛍️", fontSize = 36.sp) }
+            } else {
+                AsyncImage(model = img, contentDescription = p.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            }
+            Box(
+                Modifier.fillMaxSize().background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.25f),
+                        0.45f to Color.Transparent,
+                        1f to Color.Black.copy(alpha = 0.75f)
+                    )
+                )
+            )
+            // Top-left: seller (2nd hand) or "নতুন" badge (admin's New Shopping), like FB's story avatar.
+            if (isNew) {
+                Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFF85606), modifier = Modifier.padding(6.dp)) {
+                    Text("নতুন", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                }
+            } else {
+                Box(Modifier.padding(6.dp).size(30.dp).clip(CircleShape).background(DmLavenderAccent).padding(2.dp)) {
+                    MessengerAvatar(label = p.sellerName.ifBlank { "S" }, size = 26.dp)
+                }
+            }
+            if (p.discountPercent > 0) {
+                Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFE53935), modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)) {
+                    Text("-${p.discountPercent}%", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                }
+            }
+            Column(Modifier.align(Alignment.BottomStart).padding(8.dp)) {
+                Text(
+                    com.example.data.model.ShopRules.taka(p.price),
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.sp
+                )
+                Text(
+                    p.title,
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 13.sp
+                )
+            }
+        }
+    }
+}
+
+/** WhatsApp / Messenger-style long-press menu for one chat in the list. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatThreadActionsSheet(
+    name: String,
+    photoUrl: String,
+    isArchived: Boolean,
+    isUnread: Boolean,
+    isMuted: Boolean,
+    onDismiss: () -> Unit,
+    onArchive: () -> Unit,
+    onToggleRead: () -> Unit,
+    onToggleMute: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var confirmDelete by remember { mutableStateOf(false) }
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color.White
+    ) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 24.dp).testTag("chat_actions_sheet")) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+            ) {
+                MessengerAvatar(label = name, size = 44.dp, photoUrl = photoUrl)
+                Text(
+                    text = name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = DmInkDark,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            HorizontalDivider(color = DmHairlineBorder, modifier = Modifier.padding(vertical = 6.dp))
+            ChatActionRow(
+                icon = if (isArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                label = if (isArchived) "আর্কাইভ থেকে বের করুন" else "আর্কাইভ করুন",
+                tag = "chat_action_archive"
+            ) { onArchive(); onDismiss() }
+            ChatActionRow(
+                icon = if (isUnread) Icons.Rounded.MarkChatRead else Icons.Rounded.MarkChatUnread,
+                label = if (isUnread) "পড়া হয়েছে হিসেবে মার্ক করুন" else "না-পড়া হিসেবে মার্ক করুন",
+                tag = "chat_action_mark"
+            ) { onToggleRead(); onDismiss() }
+            ChatActionRow(
+                icon = if (isMuted) Icons.Rounded.Notifications else Icons.Rounded.NotificationsOff,
+                label = if (isMuted) "নোটিফিকেশন চালু করুন" else "মিউট করুন",
+                tag = "chat_action_mute"
+            ) { onToggleMute(); onDismiss() }
+            ChatActionRow(
+                icon = Icons.Rounded.DeleteOutline,
+                label = "চ্যাট ডিলিট করুন",
+                tag = "chat_action_delete",
+                tint = Color(0xFFE53935)
+            ) { confirmDelete = true }
+        }
+    }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("এই চ্যাট ডিলিট করবেন?") },
+            text = { Text("\"$name\"-এর সাথে সব মেসেজ এই ফোন থেকে মুছে যাবে। নতুন মেসেজ এলে চ্যাটটা আবার দেখা যাবে।") },
+            confirmButton = {
+                TextButton(
+                    onClick = { confirmDelete = false; onDelete(); onDismiss() },
+                    modifier = Modifier.testTag("chat_action_delete_confirm")
+                ) { Text("ডিলিট", color = Color(0xFFE53935), fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("বাতিল") } }
+        )
+    }
+}
+
+@Composable
+private fun ChatActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tag: String,
+    tint: Color = DmInkDark,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 14.dp)
+            .testTag(tag)
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
+    }
 }
 
 @Composable
@@ -1144,12 +1396,48 @@ private fun ChatboxThreadPane(
     onSendMessage: (String) -> Unit,
     onSendImage: (Uri) -> Unit,
     onSendVoice: (File, Long) -> Unit,
-    onUnblock: () -> Unit
+    onUnblock: () -> Unit,
+    onSeen: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val shownName = peerNickname?.takeIf { it.isNotBlank() } ?: thread.name
+
+    // Chat is on screen → tell the peer we've seen their newest message (read receipt).
+    val appVisible by com.example.util.AppPresence.foregroundFlow.collectAsState()
+    val lastTheirsId = messages.lastOrNull { it.from == "them" }?.id
+    LaunchedEffect(thread.id, lastTheirsId, appVisible) {
+        if (appVisible && lastTheirsId != null) onSeen()
+    }
+    // Newest of my messages the peer has seen (Messenger-style small photo under it).
+    val seenIndex = remember(messages, thread.peerSeenMessageId) {
+        if (thread.peerSeenMessageId.isBlank()) -1
+        else messages.indexOfFirst { it.id == thread.peerSeenMessageId }
+    }
+    var tappedMessageId by remember(thread.id) { mutableStateOf<String?>(null) }
+    // The peer's small photo sits under the newest seen message of mine — unless they've
+    // already replied after it (the reply itself shows they saw it).
+    val seenAvatarMessageId = remember(messages, seenIndex, thread.readReceiptsEnabled) {
+        if (seenIndex < 0 || !thread.readReceiptsEnabled) {
+            null
+        } else {
+            val lastMine = (seenIndex downTo 0).firstOrNull { messages[it].from == "me" }
+            if (lastMine == null || (lastMine + 1 until messages.size).any { messages[it].from == "them" }) null
+            else messages[lastMine].id
+        }
+    }
+    val messageIndexById = remember(messages) {
+        HashMap<String, Int>(messages.size).apply { messages.forEachIndexed { i, m -> if (m.id.isNotBlank()) put(m.id, i) } }
+    }
     val showOnlineDot = thread.online && !isBlocked
     val disappearingOption = DisappearingOption.fromKey(thread.disappearingKey)
+    // Ticks so "Active 5m ago" and message times stay current.
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     var draft by remember(thread.id) { mutableStateOf("") }
     var searchOpen by remember(thread.id) { mutableStateOf(false) }
@@ -1157,6 +1445,8 @@ private fun ChatboxThreadPane(
     var lastHandledSearchSignal by remember(thread.id) { mutableIntStateOf(openSearchSignal) }
     var showStickerTray by remember(thread.id) { mutableStateOf(false) }
     var lightboxImagePath by remember(thread.id) { mutableStateOf<String?>(null) }
+    var avatarLightbox by remember(thread.id) { mutableStateOf<String?>(null) }
+    var playingVideoSource by remember(thread.id) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(openSearchSignal, thread.id) {
         if (openSearchSignal > lastHandledSearchSignal) {
@@ -1263,7 +1553,11 @@ private fun ChatboxThreadPane(
                     MessengerAvatar(
                         label = shownName,
                         size = 40.dp,
-                        showOnlineDot = showOnlineDot
+                        showOnlineDot = showOnlineDot,
+                        photoUrl = thread.photoUrl,
+                        modifier = Modifier.clickable {
+                            if (thread.photoUrl.isNotBlank()) avatarLightbox = thread.photoUrl
+                        }
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -1274,14 +1568,22 @@ private fun ChatboxThreadPane(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        // Real people: "Active now" only while Chatbox is open on their phone,
+                        // otherwise "Offline · Active 5m ago".
+                        val presence = when {
+                            thread.isGroup -> thread.role
+                            thread.online -> "Active now"
+                            thread.peerUid.isNotBlank() ->
+                                if (thread.lastActiveAtMs > 0L) "Offline · ${lastActiveLabel(thread.lastActiveAtMs, nowMs)}"
+                                else "Offline"
+                            else -> thread.role
+                        }
                         val subtitle = when {
                             isBlocked -> "Blocked"
                             disappearingOption != DisappearingOption.OFF ->
                                 "Disappearing: ${disappearingOption.shortLabel}"
-                            isMuted -> "Active now · Muted"
-                            thread.isGroup -> thread.role
-                            thread.online -> "Active now"
-                            else -> thread.role
+                            isMuted -> "$presence · Muted"
+                            else -> presence
                         }
                         Text(
                             text = subtitle,
@@ -1372,7 +1674,11 @@ private fun ChatboxThreadPane(
                         MessengerAvatar(
                             label = shownName,
                             size = 86.dp,
-                            showOnlineDot = showOnlineDot
+                            showOnlineDot = showOnlineDot,
+                            photoUrl = thread.photoUrl,
+                            modifier = Modifier.clickable {
+                                if (thread.photoUrl.isNotBlank()) avatarLightbox = thread.photoUrl
+                            }
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -1572,10 +1878,24 @@ private fun ChatboxThreadPane(
                 val nextMsg = displayedMessages.getOrNull(idx + 1)
                 val isMe = msg.from == "me"
                 val isSairaAutoReply = thread.id != "saira" && !isMe && msg.senderName == "Saira"
-                val isLastMessage = idx == displayedMessages.lastIndex
                 val showLeftAvatar = !isMe && (nextMsg == null || nextMsg.from == "me" || nextMsg.senderName != msg.senderName)
+                val sentAt = messageSentAtMs(msg)
 
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    // Messenger-style time in the middle when a new burst of messages starts.
+                    val prevAt = displayedMessages.getOrNull(idx - 1)?.let { messageSentAtMs(it) } ?: 0L
+                    if (sentAt > 0L && (idx == 0 || prevAt <= 0L || sentAt - prevAt >= TIME_DIVIDER_GAP_MS)) {
+                        Text(
+                            text = messageTimeLabel(sentAt, nowMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DmInkMuted,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp)
+                                .testTag("message_time_divider")
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start,
@@ -1592,7 +1912,8 @@ private fun ChatboxThreadPane(
                                     MessengerAvatar(
                                         label = shownName,
                                         size = 28.dp,
-                                        modifier = Modifier.padding(end = 8.dp, bottom = 2.dp)
+                                        modifier = Modifier.padding(end = 8.dp, bottom = 2.dp),
+                                        photoUrl = thread.photoUrl
                                     )
                                 }
                             } else {
@@ -1602,7 +1923,13 @@ private fun ChatboxThreadPane(
 
                         Column(
                             horizontalAlignment = if (isMe) Alignment.End else Alignment.Start,
-                            modifier = Modifier.widthIn(max = 280.dp)
+                            modifier = Modifier
+                                .widthIn(max = 280.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { tappedMessageId = if (tappedMessageId == msg.id) null else msg.id }
+                                .testTag("message_bubble_${msg.id}")
                         ) {
                             if (isSairaAutoReply) {
                                 Text(
@@ -1693,7 +2020,7 @@ private fun ChatboxThreadPane(
                                         ) {
                                             if (!msg.imageUri.isNullOrBlank()) {
                                                 AsyncImage(
-                                                    model = File(msg.imageUri),
+                                                    model = mediaModel(msg.imageUri),
                                                     contentDescription = "Shared photo",
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier
@@ -1703,6 +2030,9 @@ private fun ChatboxThreadPane(
                                                         .clickable { lightboxImagePath = msg.imageUri }
                                                 )
                                             }
+                                            if (!msg.videoUrl.isNullOrBlank()) {
+                                                ChatVideoTile(onPlay = { playingVideoSource = msg.videoUrl })
+                                            }
                                             if (!msg.audioPath.isNullOrBlank()) {
                                                 VoiceNoteBubblePlayer(
                                                     audioUrl = msg.audioPath,
@@ -1710,7 +2040,10 @@ private fun ChatboxThreadPane(
                                                     isMe = isMe
                                                 )
                                             }
-                                            if (msg.text.isNotBlank() && msg.kind != ChatboxMessageKind.VOICE) {
+                                            if (msg.text.isNotBlank() && msg.kind != ChatboxMessageKind.VOICE &&
+                                                !(msg.kind == ChatboxMessageKind.VIDEO && msg.text == "🎬 Video") &&
+                                                !(msg.kind == ChatboxMessageKind.IMAGE && msg.text == "📷 Photo")
+                                            ) {
                                                 Text(
                                                     text = msg.text,
                                                     style = MaterialTheme.typography.bodyMedium,
@@ -1724,8 +2057,36 @@ private fun ChatboxThreadPane(
                         }
                     }
 
-                    // Mini Read Receipt Avatar on last message when Read Receipts is On (matches Screenshot 2)
-                    if (isLastMessage && thread.readReceiptsEnabled && !isBlocked) {
+                    // Tap a message → when it was sent under it (+ "Seen" / "Sent" for mine).
+                    if (tappedMessageId != null && tappedMessageId == msg.id && msg.from != "system") {
+                        val msgIdx = messageIndexById[msg.id] ?: -1
+                        val timeText = if (sentAt > 0L) messageTimeLabel(sentAt, nowMs) else msg.time
+                        val status = when {
+                            !isMe -> null
+                            thread.readReceiptsEnabled && seenIndex >= 0 && msgIdx in 0..seenIndex -> "Seen"
+                            else -> "Sent"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp, start = if (isMe) 0.dp else 40.dp, end = 4.dp)
+                                .testTag("message_status_label"),
+                            horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start
+                        ) {
+                            Text(
+                                text = timeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = DmInkMuted,
+                                modifier = Modifier.testTag("message_sent_time")
+                            )
+                            if (status != null) {
+                                Text(" · ", style = MaterialTheme.typography.labelSmall, color = DmInkMuted)
+                                Text(text = status, style = MaterialTheme.typography.labelSmall, color = DmInkMuted)
+                            }
+                        }
+                    }
+                    // Messenger-style read receipt: the peer's small photo under the newest message they've seen.
+                    if (msg.id.isNotBlank() && msg.id == seenAvatarMessageId && !isBlocked) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1735,7 +2096,8 @@ private fun ChatboxThreadPane(
                             MessengerAvatar(
                                 label = shownName,
                                 size = 16.dp,
-                                modifier = Modifier.testTag("read_receipt_mini_avatar")
+                                modifier = Modifier.testTag("read_receipt_mini_avatar"),
+                                photoUrl = thread.photoUrl
                             )
                         }
                     }
@@ -1839,12 +2201,12 @@ private fun ChatboxThreadPane(
                 IconButton(
                     onClick = {
                         photoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                         )
                     },
                     modifier = Modifier.testTag("chatbox_composer_gallery")
                 ) {
-                    Icon(Icons.Rounded.Image, contentDescription = "Send photo", tint = DmLavenderAccent)
+                    Icon(Icons.Rounded.Image, contentDescription = "Send photo or video", tint = DmLavenderAccent)
                 }
                 IconButton(
                     onClick = {
@@ -1941,31 +2303,147 @@ private fun ChatboxThreadPane(
         }
     }
 
-    // Photo Lightbox Dialog
+    playingVideoSource?.let { src ->
+        ChatVideoPlayerDialog(source = src, onDismiss = { playingVideoSource = null })
+    }
+
+    // Photo Lightbox: full-screen viewer, tap anywhere to close.
     lightboxImagePath?.let { path ->
-        Dialog(onDismissRequest = { lightboxImagePath = null }) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Color.Black,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Box(modifier = Modifier.padding(8.dp)) {
-                    AsyncImage(
-                        model = File(path),
-                        contentDescription = "Full size photo",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 460.dp)
-                    )
-                    IconButton(
-                        onClick = { lightboxImagePath = null },
-                        modifier = Modifier.align(Alignment.TopEnd)
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close photo", tint = Color.White)
+        com.example.ui.components.FullScreenPhotoDialog(
+            photo = path,
+            onDismiss = { lightboxImagePath = null }
+        )
+    }
+
+    // Avatar full-screen viewer (tap the peer's photo in the chat header / intro).
+    avatarLightbox?.let { path ->
+        com.example.ui.components.FullScreenPhotoDialog(
+            photo = path,
+            onDismiss = { avatarLightbox = null }
+        )
+    }
+}
+
+@Composable
+private fun PeerSearchResultCard(
+    state: PeerSearchState,
+    onOpen: (UserProfile) -> Unit,
+    onRequestLogin: () -> Unit
+) {
+    val (title, subtitle, tag) = when (state) {
+        PeerSearchState.Idle, PeerSearchState.Searching ->
+            Triple("খোঁজা হচ্ছে…", "Chatbox-এ এই নম্বর/ID খুঁজছি", "chatbox_search_searching")
+        is PeerSearchState.Found ->
+            Triple(
+                state.profile.displayName,
+                "Chatbox ID ${state.profile.shortId} · মেসেজ পাঠাতে চাপুন",
+                "chatbox_search_add_user_button"
+            )
+        is PeerSearchState.NotFound ->
+            Triple("পাওয়া যায়নি", state.message, "chatbox_search_not_found")
+        PeerSearchState.NeedsLogin ->
+            Triple(
+                "খুঁজতে login করুন",
+                "মোবাইল নম্বর দিয়ে login করলে অন্যদের খুঁজে মেসেজ পাঠাতে পারবেন। চাপুন।",
+                "chatbox_search_login_required"
+            )
+        is PeerSearchState.Failed ->
+            Triple("খোঁজা যায়নি", state.message, "chatbox_search_failed")
+    }
+    val clickable = state is PeerSearchState.Found || state is PeerSearchState.NeedsLogin
+    val isNegative = state is PeerSearchState.NotFound || state is PeerSearchState.Failed
+    Surface(
+        onClick = {
+            when (state) {
+                is PeerSearchState.Found -> onOpen(state.profile)
+                PeerSearchState.NeedsLogin -> onRequestLogin()
+                else -> Unit
+            }
+        },
+        enabled = clickable,
+        shape = RoundedCornerShape(16.dp),
+        color = if (isNegative) Color(0xFFFFF4F4) else DmLavenderSoft.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, DmHairlineBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .testTag(tag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (state is PeerSearchState.Found) {
+                MessengerAvatar(label = state.profile.displayName, size = 42.dp, showOnlineDot = false)
+            } else {
+                Surface(shape = CircleShape, color = Color.White, modifier = Modifier.size(42.dp)) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (state is PeerSearchState.Searching || state is PeerSearchState.Idle) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = if (isNegative) Color(0xFFC62828) else DmLavenderAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isNegative) Color(0xFFC62828) else DmInkDark
+                )
+                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = DmInkMuted)
+            }
         }
+    }
+}
+
+/** Remote media (https) loads by URL; local media loads from the app's files. */
+private fun mediaModel(path: String): Any =
+    if (path.startsWith("http://") || path.startsWith("https://")) path else File(path)
+
+
+/** A gap this long between two messages starts a new time divider (Messenger-style). */
+private const val TIME_DIVIDER_GAP_MS = 30 * 60_000L
+
+/** "Active just now" / "Active 5m ago" / "Active 2h ago" / "Active 3d ago" / "Active 12 Nov". */
+internal fun lastActiveLabel(lastActiveAtMs: Long, nowMs: Long): String {
+    val diff = (nowMs - lastActiveAtMs).coerceAtLeast(0L)
+    val min = diff / 60_000L
+    return when {
+        min < 1 -> "Active just now"
+        min < 60 -> "Active ${min}m ago"
+        min < 24 * 60 -> "Active ${min / 60}h ago"
+        min < 7 * 24 * 60 -> "Active ${min / (24 * 60)}d ago"
+        else -> "Active " + SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(lastActiveAtMs))
+    }
+}
+
+/** "9:46 PM" today, "Yesterday 9:46 PM", "Mon 9:46 PM" this week, else "28 Nov, 9:46 PM" (+ year if older). */
+internal fun messageTimeLabel(sentAtMs: Long, nowMs: Long): String {
+    val time = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(sentAtMs))
+    val cal = java.util.Calendar.getInstance()
+    cal.timeInMillis = nowMs
+    val todayYear = cal.get(java.util.Calendar.YEAR)
+    cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+    cal.set(java.util.Calendar.MINUTE, 0)
+    cal.set(java.util.Calendar.SECOND, 0)
+    cal.set(java.util.Calendar.MILLISECOND, 0)
+    val startOfToday = cal.timeInMillis
+    val day = 86_400_000L
+    val sentYear = java.util.Calendar.getInstance().apply { timeInMillis = sentAtMs }.get(java.util.Calendar.YEAR)
+    return when {
+        sentAtMs >= startOfToday -> time
+        sentAtMs >= startOfToday - day -> "Yesterday $time"
+        sentAtMs >= startOfToday - 6 * day -> SimpleDateFormat("EEE", Locale.getDefault()).format(Date(sentAtMs)) + " $time"
+        sentYear == todayYear -> SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(sentAtMs)) + ", $time"
+        else -> SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date(sentAtMs)) + ", $time"
     }
 }
