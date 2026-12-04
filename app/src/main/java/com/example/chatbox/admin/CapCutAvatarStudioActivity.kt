@@ -18,7 +18,6 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.speech.tts.TextToSpeech
-import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -96,7 +95,7 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            backgroundColor = android.graphics.Color.parseColor("#141414")
+            setBackgroundColor(android.graphics.Color.parseColor("#141414"))
             setPadding(dp(20), dp(88), dp(20), dp(24))
         }
 
@@ -168,7 +167,6 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
 
         val charGrid = GridLayout(this).apply {
             columnCount = 3
-            columnWidth = GridLayout.MATCH_PARENT
         }
 
         characterList.forEach { ch ->
@@ -178,7 +176,10 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
                 setBackgroundColor(android.graphics.Color.parseColor("#2A2A2A"))
                 setTextColor(android.graphics.Color.parseColor("#FFFFFF"))
                 setPadding(dp(8), dp(6), dp(8), dp(6))
-                layoutParams = GridLayout.LayoutParams(GridLayout.LayoutParams.MATCH_PARENT, GridLayout.LayoutParams.WRAP_CONTENT)
+                layoutParams = GridLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                )
             }
             btn.setOnClickListener {
                 currentCharacter = ch
@@ -214,9 +215,8 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
             btn.setOnClickListener {
                 currentPreset = preset
                 tvStatus.text = "Status: ভয়েস প্রিসেট = ${preset.label}"
-                timelineRow.children.forEachIndexed { i, v ->
-                    if (i == 1) (v as TextView).text = "🎙️ প্রিসেট: ${preset.label}"
-                }
+                val presetLabelView = timelineRow.getChildAt(1) as? TextView
+                presetLabelView?.text = "🎙️ প্রিসেট: ${preset.label}"
             }
             presetRow.addView(btn)
         }
@@ -343,10 +343,10 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
     // ──────────────── TTS ────────────────
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS && tts != null) {
-            val result = tts?.setLanguage(android.os.Locale("bn"))
+            val result = tts?.setLanguage(java.util.Locale("bn"))
             if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
                 tvStatus.text = "Status: বাংলা TTS অ্যান্ড্রয়েড থেকে নেই, ইংরেজি ব্যবহার করা হবে"
-                tts?.setLanguage(android.os.Locale.US)
+                tts?.setLanguage(java.util.Locale.US)
             }
             currentPreset?.let { applyPreset(it) } ?: applyPreset(voicePresets.first())
         }
@@ -364,10 +364,10 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
         isTtsSpeaking = true
         startPreviewLoop(preset)
 
-        val bundle = android.os.Bundle().apply {
-            putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "CAPCUT_TTS_${System.currentTimeMillis()}")
+        val params = java.util.HashMap<String, String>().apply {
+            put(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "CAPCUT_TTS_${System.currentTimeMillis()}")
         }
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, bundle)
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params)
         tvStatus.text = "Status: 🗣️ TTS বলছে... ($text)"
 
         tts?.setOnUtteranceProgressListener(object : TextToSpeech.OnUtteranceProgressListener {

@@ -74,8 +74,8 @@ object TtsVideoExporter {
                 }
             })
 
-            val params = android.os.Bundle().apply {
-                putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "TTS_EXPORT_ID")
+            val params = java.util.HashMap<String, String>().apply {
+                put(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "TTS_EXPORT_ID")
             }
             val queueStatus = tts.synthesizeToFile(text, params, wavFile, "TTS_EXPORT_ID")
             if (queueStatus != TextToSpeech.SUCCESS) {
