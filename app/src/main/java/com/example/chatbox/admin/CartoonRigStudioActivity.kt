@@ -344,7 +344,6 @@ class CartoonRigStudioActivity : ComponentActivity(), TextToSpeech.OnInitListene
     private fun stopMicRecording() {
         isMicRecording = false
         btnMicRecord.text = "🎙️ ভয়েস"
-        tvStatus.text = "✅ রেকর্ডিং সম্পন্ন! এখন ডাউনলোড বাটনে ক্লিক করুন।"
         avatarView.driveAnimation(0f, MouthShape.SMILE_CLOSED)
         avatarView.setTargetPose(ArmPose.IDLE_DOWN)
         try {
@@ -354,16 +353,26 @@ class CartoonRigStudioActivity : ComponentActivity(), TextToSpeech.OnInitListene
         } catch (e: Exception) {
             e.printStackTrace()
         }
-        videoRecorder?.stopRecording()
+
+        val rec = videoRecorder
+        val outFile = videoRecorder?.stopRecording()
         videoRecorder = null
+
+        // রেকর্ডিং সফল হলে ডাউনলোড সক্রিয় করুন, না হলে ত্রুটি দেখান
+        if (rec != null && rec.hasValidOutput() && outFile != null) {
+            tvStatus.text = "✅ রেকর্ডিং সম্পন্ন! এখন ডাউনলোড বাটনে ক্লিক করুন।"
+        } else {
+            tvStatus.text = "⚠️ ভিডিও রেকর্ড করতে পারা যায়নি: ${rec?.errorMessage() ?: "unknown"}"
+        }
     }
 
-    // গ্যালারিতে ভিডিও/PNG সেভ করার ফাংশন — রেকর্ড করা MP4 থাকলে সেটা সেভ করে,
+    // গ্যালারিতে ভিডিও/PNG সেভ করার ফাংশন — রেকর্ড করা বা ভালো MP4 থাকলে সেটা সেভ করে,
     // না থাকলে বর্তমান ফ্রেম স্বচ্ছ PNG হিসেবে সেভ করে
     private fun exportAnimationToGallery() {
-        // ১. রেকর্ড করা MP4 ফাইল থাকলে সরাসরি গ্যালারিতে সেভ
-        if (tempExportFile != null && tempExportFile!!.exists() && tempExportFile!!.length() > 0L) {
-            saveMp4ToGallery(this, tempExportFile)
+        // ১. রেকর্ড করা MP4 ফাইল থাকলে ও ফাইল ভালো থাকলে সরাসরি গ্যালারিতে সেভ
+        val file = tempExportFile
+        if (file != null && file.exists() && file.length() > 1024L) {
+            saveMp4ToGallery(this, file)
             return
         }
         // ২. অন্যথা ক্যানভাসের বর্তমান ফ্রেমটি স্বচ্ছ PNG হিসেবে গ্যালারিতে সেভ

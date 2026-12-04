@@ -213,19 +213,28 @@ class AvatarStudioActivity : ComponentActivity() {
     private fun stopVoiceAndRecording() {
         isRecording = false
         btnRecord.text = "🎙️ আবার বলুন"
-        tvStatus.text = "✅ ভিডিও তৈরি! নিচে ক্লিক করে গ্যালারিতে সেভ করুন।"
         avatarCanvas.updateSpeechAmplitude(0f)
+
+        val rec = videoRecorder
+        val outFile = videoRecorder?.stopRecording()
+        videoRecorder = null
+        avatarCanvas.isExportMode = false
 
         try {
             audioRecord?.stop()
             audioRecord?.release()
             audioRecord = null
-            videoRecorder?.stopRecording()
-            videoRecorder = null
-            avatarCanvas.isExportMode = false
-            btnDownload.isEnabled = true
         } catch (e: Exception) {
             e.printStackTrace()
+        }
+
+        // রেকর্ডিং সফল হলে ডাউনলোড সক্রিয় করুন, না হলে ত্রুটি দেখান
+        if (rec != null && rec.hasValidOutput() && outFile != null) {
+            tvStatus.text = "✅ ভিডিও তৈরি! নিচে ক্লিক করে গ্যালারিতে সেভ করুন।"
+            btnDownload.isEnabled = true
+        } else {
+            tvStatus.text = "⚠️ ভিডিও রেকর্ড করতে পারা যায়নি: ${rec?.errorMessage() ?: "unknown"}"
+            btnDownload.isEnabled = false
         }
     }
 
@@ -234,7 +243,12 @@ class AvatarStudioActivity : ComponentActivity() {
 
     // সরাসরি ফোনের গ্যালারিতে (Movies/AvatarStudio) সেভ করার কোড
     private fun saveVideoToGallery() {
-        saveMp4ToGallery(this, tempVideoFile)
+        val file = tempVideoFile
+        if (file == null || !file.exists() || file.length() == 0L) {
+            Toast.makeText(this, "ভিডিও ফাইল তৈরি হয়নি, আগে রেকর্ড করুন!", Toast.LENGTH_SHORT).show()
+            return
+        }
+        saveMp4ToGallery(this, file)
     }
 }
 

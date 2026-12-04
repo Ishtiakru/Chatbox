@@ -1,7 +1,6 @@
 package com.example.chatbox.admin
 
 import android.content.ContentValues
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -30,12 +29,31 @@ class CanvasVideoRecorder(
     private var isRunning = false
     private var outputFile: File? = null
     private var recordThread: Thread? = null
+    private var recordError: String? = null
+
+    /** রেকর্ডিং সফলভাবে শেষ হলে true, ভুল হলে false */
+    var isRecordingSuccessful: Boolean = false
+        private set
 
     fun startRecording(outFile: File) {
         if (isRunning) return
         outputFile = outFile
         isRunning = true
+        recordError = null
+        isRecordingSuccessful = false
 
+        // ১. টার্গেট ভিউ লেআউট নিশ্চিত করুন — width/height ০ হলে রেকর্ডিং ফেইল হবে
+        targetView.post {
+            try {
+                targetView.measure(
+                    android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED),
+                    android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED)
+                )
+                targetView.layout(0, 0, targetView.measuredWidth, targetView.measuredHeight)
+            } catch (_: Exception) {}
+        }
+
+        // ২. MediaFormat + MediaCodec encoder + MediaMuxer সेट আপ
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000)
@@ -43,50 +61,101 @@ class CanvasVideoRecorder(
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
 
-        codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-            configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            inputSurface = createInputSurface()
-            start()
+        try {
+            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+                configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                inputSurface = createInputSurface()
+                start()
+            }
+        } catch (e: Exception) {
+            recordError = "MediaCodec configure failed: ${e.message}"
+            isRunning = false
+            return
         }
 
-        muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        try {
+            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        } catch (e: Exception) {
+            recordError = "MediaMuxer init failed: ${e.message}"
+            isRunning = false
+            release()
+            return
+        }
+
         trackIndex = -1
         muxerStarted = false
 
+        // ৩. রেকর্ডিং থ্রেড — প্রতিটি ফ্রেম Surface canvas এ রেন্ডার করে encoder তে দিয়ে MP4 বানায়
         recordThread = Thread {
             val bufferInfo = MediaCodec.BufferInfo()
             val frameDurationUs = 1_000_000L / fps
-            var frameIndex = 0L
-
-            while (isRunning) {
-                val surface = inputSurface ?: break
-                val canvas: Canvas = surface.lockCanvas(null)
-                try {
-                    canvas.drawColor(android.graphics.Color.BLACK)
-                    val scaleX = width.toFloat() / targetView.width.coerceAtLeast(1)
-                    val scaleY = height.toFloat() / targetView.height.coerceAtLeast(1)
-                    canvas.save()
-                    canvas.scale(scaleX, scaleY)
-                    targetView.draw(canvas)
-                    canvas.restore()
-                } finally {
-                    surface.unlockCanvasAndPost(canvas)
-                }
-
-                drainEncoder(bufferInfo, endOfStream = false)
-                frameIndex++
-                try {
-                    Thread.sleep(frameDurationUs / 1000L)
-                } catch (_: InterruptedException) {
-                    break
-                }
-            }
 
             try {
-                codec?.signalEndOfInputStream()
-            } catch (_: Exception) {}
-            drainEncoder(bufferInfo, endOfStream = true)
-            release()
+                while (isRunning) {
+                    val surface = inputSurface ?: break
+                    val canvas: Canvas? = try {
+                        surface.lockCanvas(null)
+                    } catch (e: Exception) {
+                        // lockCanvas ফেইল হলে ফ্রেম Skip করে পরবর্তী চেষ্টা করুন
+                        Thread.sleep(16)
+                        continue
+                    }
+                    if (canvas == null) {
+                        // lockCanvas null দিলে ফ্রেম Skip করে পরবর্তী চেষ্টা করুন
+                        Thread.sleep(16)
+                        continue
+                    }
+
+                    try {
+                        canvas.drawColor(android.graphics.Color.BLACK)
+                        val vw = targetView.width.coerceAtLeast(1)
+                        val vh = targetView.height.coerceAtLeast(1)
+                        val scaleX = width.toFloat() / vw
+                        val scaleY = height.toFloat() / vh
+                        canvas.save()
+                        canvas.scale(scaleX, scaleY)
+                        targetView.draw(canvas)
+                        canvas.restore()
+                    } catch (e: Exception) {
+                        // ফ্রেম রেন্ডার ফেইল — এর ফলে রেকর্ডিং বন্ধ হবে না, পরবর্তী ফ্রেম চেষ্টা করুন
+                    } finally {
+                        try {
+                            surface.unlockCanvasAndPost(canvas)
+                        } catch (_: Exception) {}
+                    }
+
+                    drainEncoder(bufferInfo, endOfStream = false)
+                    try {
+                        Thread.sleep(frameDurationUs / 1000L)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+
+                // ৪. EOS সিগনাল + শেষ ফ্রেম drain
+                try { codec?.signalEndOfInputStream() } catch (_: Exception) {}
+                drainEncoder(bufferInfo, endOfStream = true)
+
+                // ৫. muxer ঠিকমতো stop + release করে ফাইল finalize করুন
+                if (muxerStarted) {
+                    try { muxer?.stop() } catch (_: Exception) {}
+                }
+                try { muxer?.release() } catch (_: Exception) {}
+                muxer = null
+                muxerStarted = false
+
+                // ফাইল ভালো আছে কিনা চেক করুন
+                val f = outputFile
+                if (f != null && f.exists() && f.length() > 1024L) {
+                    isRecordingSuccessful = true
+                } else {
+                    recordError = "Output file too small: ${f?.length() ?: 0} bytes"
+                }
+            } catch (e: Exception) {
+                recordError = "Record thread exception: ${e.message}"
+            } finally {
+                release()
+            }
         }.apply { start() }
     }
 
@@ -129,10 +198,16 @@ class CanvasVideoRecorder(
     fun stopRecording(): File? {
         isRunning = false
         try {
-            recordThread?.join(2000)
+            recordThread?.join(3000)
         } catch (_: InterruptedException) {}
         return outputFile
     }
+
+    /** রেকর্ডিং সম্পূর্ণ সফল হলে true — ফাইল ১KB এর বেশি হলে ধরে নেওয়া হয় */
+    fun hasValidOutput(): Boolean = isRecordingSuccessful
+
+    /** রেকর্ডিং সময় কোন ত্রুটি হয়েছে কিনা */
+    fun errorMessage(): String? = recordError
 
     private fun release() {
         try { codec?.stop() } catch (_: Exception) {}
@@ -170,14 +245,29 @@ fun saveMp4ToGallery(context: android.content.Context, videoFile: File?) {
     val resolver = context.contentResolver
     val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
     if (uri != null) {
-        resolver.openOutputStream(uri)?.use { out ->
+        val success = resolver.openOutputStream(uri)?.use { out ->
             FileInputStream(videoFile).use { input -> input.copyTo(out) }
+            true
+        } ?: false
+
+        if (!success) {
+            Toast.makeText(context, "ভিডিও গ্যালারিতে সেভ করতে পারা যায়নি!", Toast.LENGTH_SHORT).show()
+            // সেভ ফেইল হলে pending নেওয়া কাজে আসে না, ফেরত দিয়ে দিন
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+            return
         }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             values.clear()
             values.put(MediaStore.Video.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
         }
         Toast.makeText(context, "ভিডিও গ্যালারিতে (Movies/AvatarStudio) সেভ হয়েছে!", Toast.LENGTH_LONG).show()
+    } else {
+        Toast.makeText(context, "গ্যালারিতে ভিডিও সেভ করতে পারা যায়নি!", Toast.LENGTH_SHORT).show()
     }
 }
