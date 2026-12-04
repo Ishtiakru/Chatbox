@@ -322,6 +322,18 @@ class AvatarBoardStudioActivity : ComponentActivity(), TextToSpeech.OnInitListen
             Toast.makeText(this, "আগে কিছু লিখুন!", Toast.LENGTH_SHORT).show()
             return
         }
+
+        // প্রম্পটে ক্যারেক্টারের নাম থাকলে অটো সিলেক্ট করা
+        characters.firstOrNull { text.contains(it.title.substringBefore(" ")) }?.let { matchedChar ->
+            editingBoard.setCharacter(matchedChar)
+            updateStatusText(matchedChar)
+        }
+
+        // "ব্যাগ" বা "হাঁট" থাকলে বোর্ডে অ্যাকশন পাঠানো
+        val wantsBag = text.contains("ব্যাগ") || text.contains("bag", ignoreCase = true)
+        val wantsWalk = text.contains("হাঁট") || text.contains("চল") || text.contains("walk", ignoreCase = true) || wantsBag
+        editingBoard.setActionFlags(hasBag = wantsBag, isWalking = wantsWalk)
+
         tts?.setPitch(currentVoice.pitch)
         tts?.setSpeechRate(currentVoice.rate)
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "BOARD_SPEAK")
@@ -441,6 +453,8 @@ class EditingBoardView @JvmOverloads constructor(
     private var talkUntil = 0L
     private var liveLevel = 0f
     private var tick = 0f
+    private var hasBag = false
+    private var isWalking = false
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -479,6 +493,12 @@ class EditingBoardView @JvmOverloads constructor(
         liveLevel = level
     }
 
+    fun setActionFlags(hasBag: Boolean, isWalking: Boolean) {
+        this.hasBag = hasBag
+        this.isWalking = isWalking
+        invalidate()
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val ch = currentChar ?: return
@@ -499,10 +519,11 @@ class EditingBoardView @JvmOverloads constructor(
         val shY = hipY - 135f
         val headY = shY - 88f
 
-        // পা ও জুতা
+        // পা ও জুতা (হাঁটার অ্যানিমেশন সক্রিয় থাকলে)
         stroke.color = cloth.bottomColor
         stroke.strokeWidth = 24f
-        val legSwing = wave * 18f * sin(tick)
+        val isActive = System.currentTimeMillis() < talkUntil || liveLevel > 0.08f
+        val legSwing = if (isWalking && isActive) sin(tick * 1.4f) * 28f else wave * 18f * sin(tick)
         canvas.drawLine(cx - 32f, hipY, cx - 36f + legSwing, groundY - 22f, stroke)
         canvas.drawLine(cx + 32f, hipY, cx + 36f - legSwing, groundY - 22f, stroke)
 
@@ -512,14 +533,27 @@ class EditingBoardView @JvmOverloads constructor(
 
         // হাত ও গ্লাভস/কব্জি (কথা বললে হাত উঠবে-নামবে)
         val armWave = wave * 42f
+        val rightHandX = if (hasBag) cx + 70f else cx + 96f
+        val rightHandY = shY + 75f - armWave + (if (hasBag) 30f else 0f)
         stroke.color = ch.skinColor
         stroke.strokeWidth = 18f
         canvas.drawLine(cx - 56f, shY + 12f, cx - 96f, shY + 75f - armWave, stroke)
-        canvas.drawLine(cx + 56f, shY + 12f, cx + 96f, shY + 75f - armWave, stroke)
+        canvas.drawLine(cx + 56f, shY + 12f, rightHandX, rightHandY, stroke)
 
         fill.color = ch.skinColor
         canvas.drawCircle(cx - 96f, shY + 75f - armWave, 14f, fill)
-        canvas.drawCircle(cx + 96f, shY + 75f - armWave, 14f, fill)
+        canvas.drawCircle(rightHandX, rightHandY, 14f, fill)
+
+        // প্রম্পটে "ব্যাগ" থাকলে ডান হাতে ব্যাগ
+        if (hasBag) {
+            fill.color = Color.parseColor("#8D6E63")
+            stroke.color = Color.BLACK
+            stroke.strokeWidth = 5f
+            val bagRect = RectF(rightHandX - 24f, rightHandY + 12f, rightHandX + 24f, rightHandY + 62f)
+            canvas.drawRoundRect(bagRect, 10f, 10f, fill)
+            canvas.drawRoundRect(bagRect, 10f, 10f, stroke)
+            canvas.drawArc(RectF(rightHandX - 12f, rightHandY - 2f, rightHandX + 12f, rightHandY + 20f), 180f, 180f, false, stroke)
+        }
 
         // প্যান্ট / শর্টস
         fill.color = cloth.bottomColor

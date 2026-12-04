@@ -130,6 +130,11 @@
             android:exported="false"
             android:label="Drawable Avatar Studio" />
 
+        <activity
+            android:name=".chatbox.admin.AllInOneAvatarStudioActivity"
+            android:exported="false"
+            android:label="All-In-One Avatar Studio" />
+
         <service
             android:name=".call.CallForegroundService"
             android:exported="false"
