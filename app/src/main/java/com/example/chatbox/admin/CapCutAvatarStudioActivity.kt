@@ -475,7 +475,7 @@ class CapCutAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListe
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data?.data == null) return
-        val uri = data.data
+        val uri = data!!.data!!
         if (requestCode == AUDIO_PICK_REQ) {
             try {
                 val destFile = File(cacheDir, "imported_audio_${System.currentTimeMillis()}.mp3")
