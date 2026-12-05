@@ -12,7 +12,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
-import android.speech.tts.TextToSpeech
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.Surface
@@ -67,7 +66,7 @@ data class HumanVoiceData(
 
 private enum class StudioMenuTab { CHARACTER, VOICE, CLOTHS }
 
-class HumanMotionAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInitListener {
+class HumanMotionAvatarStudioActivity : ComponentActivity() {
 
     private lateinit var stageView: HumanRigCanvasView
     private lateinit var tvStatus: TextView
@@ -79,7 +78,6 @@ class HumanMotionAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInit
     private lateinit var btnSaveMp4: Button
     private lateinit var btnSavePng: Button
 
-    private var tts: TextToSpeech? = null
     private var activeTab: StudioMenuTab? = null
     private var currentVoice = HumanVoiceData("স্বাভাবিক কণ্ঠ", 1.00f, 0.98f)
     private var currentCloth = HumanClothData("হোয়াইট শার্ট", Color.parseColor("#F5F5F5"), Color.parseColor("#263238"), false)
@@ -119,7 +117,6 @@ class HumanMotionAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInit
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        tts = TextToSpeech(this, this)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -217,7 +214,7 @@ class HumanMotionAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInit
             setTextColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 .apply { setMargins(8, 0, 0, 0) }
-            setOnClickListener { playVoiceOnlyOrPrompt() }
+            setOnClickListener { playVoiceSafe() }
         }
         voiceBar.addView(btnRecord)
         voiceBar.addView(btnPreview)
@@ -287,8 +284,6 @@ class HumanMotionAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInit
                 voices.forEach { v ->
                     drawerRow.addView(makeChip(v.name) {
                         currentVoice = v
-                        tts?.setPitch(v.pitch)
-                        tts?.setSpeechRate(v.speed)
                         refreshStatus("Voice: ${v.name}")
                     })
                 }
@@ -322,7 +317,7 @@ class HumanMotionAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInit
 
     private fun refreshStatus(note: String) {
         val cName = stageView.currentCharacter?.name ?: "None"
-        val vState = if (recordedVoiceFile != null) "রেকর্ড ভয়েস রেডি" else "TTS ভয়েস রেডি"
+        val vState = if (recordedVoiceFile != null) "ভয়েস রেডি" else "ভয়েস নেই"
         tvStatus.text = "$note | $cName | ${currentVoice.name} | ${currentCloth.name} | $vState"
     }
 
@@ -339,37 +334,61 @@ class HumanMotionAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInit
         val durationMs = (text.length * 105L / currentVoice.speed).toLong().coerceIn(2200L, 12000L)
 
         stageView.setAction(hasBag = hasBag, isWalking = isWalking, durationMs = durationMs)
-        playVoiceOnlyOrPrompt(text, durationMs)
+        playVoiceSafe()
     }
 
-    private fun playVoiceOnlyOrPrompt(fallbackText: String? = null, durationMs: Long = 3500L) {
-        val rec = recordedVoiceFile
-        if (rec != null && rec.exists() && rec.length() > 200L) {
-            stopPlayer()
-            player = MediaPlayer().apply {
+    private fun playVoiceSafe() {
+        try {
+            stopPlayerSafe()
+            val rec = recordedVoiceFile
+            if (rec == null || !rec.exists() || rec.length() < 300L) {
+                Toast.makeText(this, "আগে '🎙️ ভয়েস রেকর্ড' চেপে নিজের ভয়েস রেকর্ড করুন!", Toast.LENGTH_SHORT).show()
+                refreshStatus("ভয়েস রেকর্ড নেই")
+                return
+            }
+
+            val mp = MediaPlayer().apply {
                 setDataSource(rec.absolutePath)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     playbackParams = PlaybackParams()
-                        .setPitch(currentVoice.pitch)
-                        .setSpeed(currentVoice.speed)
+                        .setPitch(currentVoice.pitch.coerceIn(0.85f, 1.25f))
+                        .setSpeed(currentVoice.speed.coerceIn(0.90f, 1.12f))
                 }
                 setOnCompletionListener {
                     stageView.setTalkAmp(0f)
-                    refreshStatus("ভয়েস শেষ")
+                    refreshStatus("ভয়েস প্লে শেষ")
+                    stopPlayerSafe()
+                }
+                setOnErrorListener { _, _, _ ->
+                    stageView.setTalkAmp(0f)
+                    refreshStatus("অডিও প্লে করা যায়নি")
+                    stopPlayerSafe()
+                    true
                 }
                 prepare()
                 start()
             }
+            player = mp
             stageView.setTalkAmp(0.8f)
-            refreshStatus("রেকর্ড ভয়েস চলছে")
-        } else {
-            val say = fallbackText ?: etPrompt.text.toString().trim().ifEmpty { "সজীব ব্যাগ নিয়ে হাঁটছে" }
-            tts?.setPitch(currentVoice.pitch)
-            tts?.setSpeechRate(currentVoice.speed)
-            tts?.speak(say, TextToSpeech.QUEUE_FLUSH, null, "HUMAN_RIG_TTS")
-            stageView.setTalkAmp(0.75f)
-            refreshStatus("ভয়েস চলছে: $say")
-            stageView.postDelayed({ stageView.setTalkAmp(0f) }, durationMs)
+            refreshStatus("নিজের ভয়েস প্লে হচ্ছে (${currentVoice.name})")
+        } catch (e: Exception) {
+            stageView.setTalkAmp(0f)
+            stopPlayerSafe()
+            Toast.makeText(this, "ভয়েস প্লে করতে সমস্যা হয়েছে", Toast.LENGTH_SHORT).show()
+            refreshStatus("প্লেব্যাক এরর")
+        }
+    }
+
+    private fun stopPlayerSafe() {
+        try {
+            player?.let {
+                if (it.isPlaying) it.stop()
+                it.reset()
+                it.release()
+            }
+        } catch (_: Exception) {
+        } finally {
+            player = null
         }
     }
 
@@ -378,7 +397,7 @@ class HumanMotionAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInit
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 901)
             return
         }
-        stopPlayer()
+        stopPlayerSafe()
         isRecording = true
         btnRecord.text = "⏹️ থামুন"
 
@@ -414,14 +433,9 @@ class HumanMotionAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInit
         refreshStatus("ভয়েস রেকর্ড সম্পন্ন")
     }
 
-    private fun stopPlayer() {
-        try { player?.stop(); player?.release() } catch (_: Exception) {}
-        player = null
-    }
-
     private fun exportMp4() {
         if (isRecording) stopRecord()
-        stopPlayer()
+        stopPlayerSafe()
 
         val prompt = etPrompt.text.toString().trim().ifEmpty { "সজীব ব্যাগ নিয়ে হাঁটছে" }
         val hasBag = prompt.contains("ব্যাগ") || prompt.contains("bag", ignoreCase = true)
@@ -506,20 +520,9 @@ class HumanMotionAvatarStudioActivity : ComponentActivity(), TextToSpeech.OnInit
         Toast.makeText(this, "সেভ হয়েছে: ${file.name}", Toast.LENGTH_LONG).show()
     }
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            val lang = tts?.setLanguage(Locale("bn", "BD"))
-            if (lang == TextToSpeech.LANG_MISSING_DATA || lang == TextToSpeech.LANG_NOT_SUPPORTED) {
-                tts?.language = Locale.US
-            }
-        }
-    }
-
     override fun onDestroy() {
         if (isRecording) stopRecord()
-        stopPlayer()
-        tts?.stop()
-        tts?.shutdown()
+        stopPlayerSafe()
         super.onDestroy()
     }
 }
