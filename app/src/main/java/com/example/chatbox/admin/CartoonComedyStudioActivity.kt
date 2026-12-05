@@ -1,7 +1,6 @@
 package com.example.chatbox.admin
 
 import android.Manifest
-import android.graphics.TileMode
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -847,9 +846,10 @@ class CartoonStageView @JvmOverloads constructor(
 
         // ব্যাকগ্রাউন্ড
         if (sky) {
-            val grad = Paint().apply { shader = LinearGradient(0f, 0f, 0f, height.toFloat(),
-                Color.parseColor("#AED6F1"), Color.parseColor("#D6EAF8"), TileMode.CLAMP) }
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), grad)
+            canvas.drawColor(Color.parseColor("#AED6F1"))
+            // স্বাদু দুই-স্তরের আকাশ (গ্রেডিয়েন্টের জায়গায়)
+            fill.color = Color.parseColor("#D6EAF8")
+            canvas.drawRect(0f, height * 0.5f, width.toFloat(), height.toFloat(), fill)
         } else {
             canvas.drawColor(Color.parseColor("#B2B5A3"))
             // ভূমি লাইন
