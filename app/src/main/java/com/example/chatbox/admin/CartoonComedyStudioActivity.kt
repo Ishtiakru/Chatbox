@@ -1,6 +1,7 @@
 package com.example.chatbox.admin
 
 import android.Manifest
+import android.graphics.TileMode
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -32,7 +33,6 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.PI
 import kotlin.math.sin
-import kotlin.math.toDegrees
 import kotlin.random.Random
 
 object CartoonStudioLauncher {
@@ -88,7 +88,7 @@ object CartoonSfx {
             val t = i.toFloat() / n
             val f = f0 + (f1 - f0) * t
             val env = (1f - t).coerceIn(0f, 1f)
-            out[i] = (sin(2.0 * PI * f * i / RATE) * amp * env).toShort()
+            out[i] = (sin(2.0 * PI * f * i / RATE) * amp * env).toInt().toShort()
         }
         return out
     }
@@ -100,7 +100,7 @@ object CartoonSfx {
         for (i in 0 until n) {
             val t = i.toFloat() / n
             val env = if (t < attack) t / attack else (1f - (t - attack) / (1f - attack)).coerceIn(0f, 1f)
-            out[i] = ((rnd.nextInt(20000) - 10000) * amp * env).toShort()
+            out[i] = ((rnd.nextInt(20000) - 10000) * amp * env).toInt().toShort()
         }
         return out
     }
@@ -891,20 +891,20 @@ class CartoonStageView @JvmOverloads constructor(
             var attacker = false
 
             if (act != null && i == actionTarget) {
-                by = when (act) {
+                when (act) {
                     ComedyAction.CAP_FLY, ComedyAction.ARM_SPIN -> {
-                        fly = (sin(phase * 1.6f) * 0.5f + 0.5f).toFloat() * (groundY * 0.4f)
-                        groundY - fly
+                        fly = (sin(phase * 1.6f) * 0.5f + 0.5f) * (groundY * 0.4f)
+                        by = groundY - fly
                     }
                     ComedyAction.WIGGLE -> {
                         wiggle = sin(phase * 2f) * 10f
-                        groundY
                     }
                     ComedyAction.SKY -> {
                         by = height * 0.55f
                         wiggle = sin(phase * 1.2f) * 6f
                     }
-                    ComedyAction.SLAP -> groundY
+                    ComedyAction.SLAP -> {
+                    }
                 }
                 armSpin = act == ComedyAction.ARM_SPIN
                 capSpin = act == ComedyAction.CAP_FLY
@@ -984,7 +984,7 @@ class CartoonStageView @JvmOverloads constructor(
             // উড়ে যাওয়ার হাত ঘুরা
             val a = phase * 6f
             drawLimb(canvas, cx - 26f, sY, cx - 26f + cos(a) * 40f, sY - 50f, c.skinColor)
-            drawLimb(canvas, cx + 26f, sY, cx + 26f + cos(a + PI) * 40f, sY - 50f, c.skinColor)
+            drawLimb(canvas, cx + 26f, sY, cx + 26f + cos(a + PI.toFloat()) * 40f, sY - 50f, c.skinColor)
         } else if (attacker && act == ComedyAction.SLAP) {
             // চড় মারার হাত উঁচু
             val reach = if (sin(phase * 2f) > 0f) 1f else 0.3f
@@ -1015,7 +1015,7 @@ class CartoonStageView @JvmOverloads constructor(
             fill.color = Color.parseColor("#C62828")
             canvas.save()
             canvas.translate(cx, headY - headR - 6f)
-            canvas.rotate(a.toDegrees())
+            canvas.rotate((a * 180f / PI).toFloat())
             canvas.drawOval(RectF(-40f, -10f, 40f, 10f), fill)
             canvas.restore()
             outline.color = Color.parseColor("#7f0000"); outline.strokeWidth = 3f
